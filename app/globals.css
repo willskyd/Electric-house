@@ -750,3 +750,58 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
   background: #18201b;
   color: var(--fg);
 }
+/* Mobile Add Product: keep heading visible and scroll the form */
+@media (max-width: 560px) {
+  .modal:not(.wide) > form {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Mobile POS: contain cart width and keep table scrolling internal */
+@media (max-width: 768px) {
+  .pos-page,
+  .pos-layout,
+  .pos-left-column,
+  .pos-right-column,
+  .pos-tools,
+  .pos-cart-panel,
+  .pos-side-summary {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .pos-page {
+    overflow-x: hidden;
+  }
+
+  .pos-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pos-cart-panel {
+    overflow: hidden;
+  }
+
+  .pos-table-wrap {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .pos-table {
+    min-width: 650px;
+  }
+}
