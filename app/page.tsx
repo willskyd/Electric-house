@@ -172,10 +172,18 @@ export default function Page() {
   const settingsSaveLock = useRef(false)
   const [productSaving, setProductSaving] = useState(false)
   const productSaveLock = useRef(false)
+  const [deletingProductId, setDeletingProductId] = useState<number | null>(null)
+  const productDeleteLock = useRef(false)
   const [sidebar, setSidebar] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 768 : true))
   const [modal, setModal] = useState<'product' | 'debt' | 'receipt' | 'detail' | 'login' | null>(null)
   const [selectedDebt, setSelectedDebt] = useState<Debt | null>(null)
   const [toast, setToast] = useState('')
+
+  useEffect(() => {
+    if (!toast) return
+    const timeout = window.setTimeout(() => setToast(''), 5000)
+    return () => window.clearTimeout(timeout)
+  }, [toast])
   const [menuOpen, setMenuOpen] = useState(false)
   const [notifications, setNotifications] = useState(false)
   const [signedIn, setSignedIn] = useState(false)
@@ -459,7 +467,7 @@ const notify = async (
     setToast(error instanceof Error ? `Activity was not saved: ${error.message}` : 'Activity was not saved')
   }
 
-  window.setTimeout(() => setToast(''), 2600)
+  
 }
 
 
@@ -1304,7 +1312,7 @@ const formatCurrency = (amount: number) => {
           window.dispatchEvent(new Event('electric-house-queue-changed'))
 
           setToast('Settings saved on this device · waiting for Sync Now')
-          window.setTimeout(() => setToast(''), 4000)
+          
         }
 
         if (queuedSettings.length || !shouldAttemptServerRequest()) {
@@ -1358,7 +1366,7 @@ const formatCurrency = (amount: number) => {
 
         // This confirmation is independent of notification preferences.
         setToast('Settings saved successfully')
-        window.setTimeout(() => setToast(''), 4000)
+        
 
       } catch (error) {
         console.error('Failed to save settings:', error)
@@ -1367,7 +1375,7 @@ const formatCurrency = (amount: number) => {
             ? error.message
             : 'Failed to save settings'
         )
-        window.setTimeout(() => setToast(''), 4000)
+        
       } finally {
         settingsSaveLock.current = false
         setSettingsSaving(false)
@@ -1471,12 +1479,14 @@ const formatCurrency = (amount: number) => {
                 <p>Are you sure you want to remove <b>{deleteProduct.name}</b> from your inventory? This action cannot be undone.</p>
               </div>
               <div className="confirm-actions">
-                <button className="secondary-button" onClick={() => setDeleteProduct(null)}>Cancel</button>
+                <button className="secondary-button" disabled={deletingProductId === deleteProduct.id} onClick={() => setDeleteProduct(null)}>Cancel</button>
                 <button className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-900 px-3 py-2 text-sm font-medium text-white transition hover:bg-slate-700" 
                 onClick={async () => {
-                  if (deleteProduct) {
-                    const target = deleteProduct
-                    try {
+                  if (!deleteProduct || productDeleteLock.current) return
+                  const target = deleteProduct
+                  productDeleteLock.current = true
+                  setDeletingProductId(target.id)
+                  try {
                     const operationId = crypto.randomUUID()
                     const payload = { id: target.id, operationId }
                     const queuedOperations = await listQueuedOperations()
@@ -1556,9 +1566,11 @@ const formatCurrency = (amount: number) => {
                } catch (error) {
                console.error(error)
              setToast(error instanceof Error ? error.message : 'Failed to delete product')
+             } finally {
+               productDeleteLock.current = false
+               setDeletingProductId(null)
              }
-            }
-                   }}>Delete stock</button>
+                   }} disabled={deletingProductId === deleteProduct.id}>{deletingProductId === deleteProduct.id ? 'Deleting...' : 'Delete stock'}</button>
               </div>
             </section>
           </div>
