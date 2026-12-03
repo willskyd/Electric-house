@@ -152,13 +152,17 @@ export type Sale = {
   items: SaleLine[]
   subtotalMinor: number
   discountMinor: number
+  discountType?: 'percentage' | 'fixed'
+  discountValue?: number
   taxMinor: number
   totalMinor: number
   payment: {
-    method: 'cash'
+    method: 'cash' | 'transfer' | 'cash+transfer'
     status: 'paid'
     amountTenderedMinor: number
     changeMinor: number
+    cashReceivedMinor?: number
+    transferReceivedMinor?: number
   }
   customerName?: string
   customerPhone?: string

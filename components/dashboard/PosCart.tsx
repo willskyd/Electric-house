@@ -16,6 +16,14 @@ type PendingCheckout = {
     unitPriceMinor: number
   }[]
   cashTendered: number
+  cashReceived: number
+  transferReceived: number
+  cashSelected: boolean
+  transferSelected: boolean
+  discountType: 'percentage' | 'fixed'
+  discountValue: number
+  customerName: string
+  customerPhone: string
 }
 type PrintRequest = { sale: Sale; token: number }
 
@@ -67,7 +75,7 @@ function isSale(value: unknown): value is Sale {
     !('taxMinor' in value) || typeof value.taxMinor !== 'number' || !('totalMinor' in value) || typeof value.totalMinor !== 'number' ||
     !('payment' in value) || typeof value.payment !== 'object' || value.payment === null) return false
   const payment = value.payment
-  return 'method' in payment && payment.method === 'cash' && 'status' in payment && payment.status === 'paid' &&
+  return 'method' in payment && ['cash', 'transfer', 'cash+transfer'].includes(String(payment.method)) && 'status' in payment && payment.status === 'paid' &&
     'amountTenderedMinor' in payment && typeof payment.amountTenderedMinor === 'number' &&
     'changeMinor' in payment && typeof payment.changeMinor === 'number'
 }
@@ -174,6 +182,13 @@ export function PosCart({
   const [message, setMessage] = useState('')
   const [scannerReady, setScannerReady] = useState(false)
   const [cashTendered, setCashTendered] = useState('')
+  const [transferTendered, setTransferTendered] = useState('')
+  const [cashSelected, setCashSelected] = useState(false)
+  const [transferSelected, setTransferSelected] = useState(false)
+  const [discountType, setDiscountType] = useState<'percentage' | 'fixed'>('percentage')
+  const [discountValue, setDiscountValue] = useState('')
+  const [paymentSelectionError, setPaymentSelectionError] = useState(false)
+  const paymentMethodsRef = useRef<HTMLDivElement>(null)
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
   const customerNameInput = useRef<HTMLInputElement>(null)
@@ -271,6 +286,13 @@ const [unitsQuery, setUnitsQuery] = useState('')
  const subtotalMinor = cart.reduce((sum, line) => {
   return sum + Math.round(line.unitPriceMinor * line.quantity)
 }, 0)
+  const discountInput = discountValue.trim() === '' ? 0 : Number(discountValue)
+  const discountValid = Number.isFinite(discountInput) && discountInput >= 0 && (discountType !== 'percentage' || discountInput <= 100) && (discountType !== 'fixed' || Math.round(discountInput * 100) <= subtotalMinor)
+  const discountMinor = discountType === 'percentage' ? Math.round(subtotalMinor * (discountInput || 0) / 100) : Math.round((discountInput || 0) * 100)
+  const totalMinor = Math.max(0, subtotalMinor - discountMinor)
+  const cashMinor = cashTendered.trim() === '' ? 0 : Math.round((Number(cashTendered) || 0) * 100)
+  const transferMinor = transferTendered.trim() === '' ? 0 : Math.round((Number(transferTendered) || 0) * 100)
+  const receivedMinor = cashMinor + transferMinor
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0)
   const pending = pendingCheckout !== null
   const cartLocked = pending || checkoutLoading
@@ -716,6 +738,7 @@ if (cursor) params.set('cursor', cursor)
     setQuantityDrafts({})
     setUnitPriceDrafts({})
     setCashTendered('')
+    setTransferTendered(''); setCashSelected(false); setTransferSelected(false); setDiscountValue(''); setDiscountType('percentage')
     setPending(null)
     setLastSale(sale)
     setRecentSales((sales) => [sale, ...sales.filter((item) => item.id !== sale.id)].slice(0, 10))
@@ -761,15 +784,31 @@ if (cursor) params.set('cursor', cursor)
         checkoutLock.current = false
         return
       }
-      const hasCashEntry = cashTendered.trim() !== ''
-      const tender = hasCashEntry ? Number(cashTendered) : subtotalMinor / 100
-      if (!Number.isFinite(tender) || tender < 0 || Math.abs(tender * 100 - Math.round(tender * 100)) > 0.000001) {
-        setMessage('Enter a valid cash amount with no more than two decimal places.')
+      const cashAmount = cashTendered.trim() === '' ? 0 : Number(cashTendered)
+      const transferAmount = transferTendered.trim() === '' ? 0 : Number(transferTendered)
+      if (!cashSelected && !transferSelected) {
+        setMessage('Select Cash, Transfer, or both payment methods.')
+        setPaymentSelectionError(true)
+        paymentMethodsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        paymentMethodsRef.current?.focus()
         checkoutLock.current = false
         return
       }
-      if (Math.round(tender * 100) < subtotalMinor) {
-        setMessage('Cash received is less than the amount due.')
+      setPaymentSelectionError(false)
+      if (!discountValid) {
+        setMessage('Enter a valid discount that does not exceed the subtotal.')
+        checkoutLock.current = false
+        return
+      }
+      if ([cashAmount, transferAmount].some((amount) => !Number.isFinite(amount) || amount < 0 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) ||
+        (cashSelected ? cashAmount <= 0 : cashAmount !== 0) || (transferSelected ? transferAmount <= 0 : transferAmount !== 0)) {
+        setMessage('Payment methods and received amounts must match. Enter a positive amount for every selected method.')
+        checkoutLock.current = false
+        return
+      }
+      const totalReceived = cashAmount + transferAmount
+      if (Math.round(totalReceived * 100) < totalMinor) {
+        setMessage('The total received is less than the amount due.')
         checkoutLock.current = false
         return
       }
@@ -780,7 +819,15 @@ if (cursor) params.set('cursor', cursor)
         quantity,
         unitPriceMinor,
      })),
-        cashTendered: tender,
+        cashTendered: totalReceived,
+        cashReceived: cashAmount,
+        transferReceived: transferAmount,
+        cashSelected,
+        transferSelected,
+        discountType,
+        discountValue: discountInput,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
       }
       setPending(request)
     }
@@ -808,10 +855,15 @@ const localLines = request.items.map((item) => {
     lineTotalMinor: Math.round(item.unitPriceMinor * item.quantity),
   }
 })
-      const totalMinor = localLines.reduce((sum, line) => sum + line.lineTotalMinor, 0)
-      if (!Number.isSafeInteger(totalMinor) || totalMinor < 0 || localLines.some((line) => !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isSafeInteger(line.lineTotalMinor) || line.lineTotalMinor < 0)) throw new Error('The cart total is outside the supported payment range.')
-      if (Math.round(request.cashTendered * 100) < totalMinor) throw new Error('Cash received is less than the amount due.')
-      const localSale: Sale = { id: request.idempotencyKey, receiptNumber: `LOCAL-${request.idempotencyKey.slice(0, 8).toUpperCase()}`, businessName: workspace, currency, createdAt: new Date().toISOString(), items: localLines, subtotalMinor: totalMinor, discountMinor: 0, taxMinor: 0, totalMinor, payment: { method: 'cash', status: 'paid', amountTenderedMinor: Math.round(request.cashTendered * 100), changeMinor: Math.max(0, Math.round(request.cashTendered * 100) - totalMinor) } }
+      const localSubtotalMinor = localLines.reduce((sum, line) => sum + line.lineTotalMinor, 0)
+      const localDiscountMinor = request.discountType === 'percentage' ? Math.round(localSubtotalMinor * request.discountValue / 100) : Math.round(request.discountValue * 100)
+      const localTotalMinor = localSubtotalMinor - localDiscountMinor
+      if (!Number.isSafeInteger(localTotalMinor) || localTotalMinor < 0 || localLines.some((line) => !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isSafeInteger(line.lineTotalMinor) || line.lineTotalMinor < 0)) throw new Error('The cart total is outside the supported payment range.')
+      const localCashMinor = Math.round(request.cashReceived * 100), localTransferMinor = Math.round(request.transferReceived * 100)
+      const localReceivedMinor = localCashMinor + localTransferMinor
+      if (localReceivedMinor < localTotalMinor) throw new Error('Total received is less than the amount due.')
+      const paymentMethod = request.cashSelected && request.transferSelected ? 'cash+transfer' : request.transferSelected ? 'transfer' : 'cash'
+      const localSale: Sale = { id: request.idempotencyKey, receiptNumber: `LOCAL-${request.idempotencyKey.slice(0, 8).toUpperCase()}`, businessName: workspace, currency, createdAt: new Date().toISOString(), items: localLines, subtotalMinor: localSubtotalMinor, discountMinor: localDiscountMinor, discountType: request.discountType, discountValue: request.discountValue, taxMinor: 0, totalMinor: localTotalMinor, customerName: request.customerName, customerPhone: request.customerPhone, payment: { method: paymentMethod, status: 'paid', amountTenderedMinor: localReceivedMinor, cashReceivedMinor: localCashMinor, transferReceivedMinor: localTransferMinor, changeMinor: Math.max(0, localReceivedMinor - localTotalMinor) } }
       const queuedOperations = await listQueuedOperations()
       const productDependencies = queuedOperations.filter((operation) => {
         if (operation.status === 'synchronized') return false
@@ -1169,15 +1221,14 @@ const payload = {
 
   useEffect(() => { onRegisterPrint(printSale) }, [onRegisterPrint, printSale])
 
-  const effectiveTenderMinor = cashTendered.trim() === '' ? subtotalMinor : Math.round((Number(cashTendered) || 0) * 100)
-  const roundedTenderMinor = effectiveTenderMinor
+  const roundedTenderMinor = receivedMinor
   const invalidQuantityDraft = Object.values(quantityDrafts).some((value) => {
     const quantity = Number(value)
     return !value || !Number.isFinite(quantity) || quantity <= 0 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001
   })
   const unavailableCartLine = cart.some(({ product, quantity }) => availableStock(product) < quantity || availableStock(product) <= 0 ||
     (typeof product.status === 'string' && product.status.trim().toLowerCase() === 'discontinued'))
-  const checkoutDisabled = checkoutLoading || (!pending && (productsLoading || !!productsError || invalidQuantityDraft || unavailableCartLine || !cart.length || roundedTenderMinor < subtotalMinor))
+  const checkoutDisabled = checkoutLoading || (!pending && (productsLoading || !!productsError || invalidQuantityDraft || unavailableCartLine || !cart.length))
   const supplyDisabled = supplyLoading || checkoutLoading || pending || productsLoading || !!productsError || invalidQuantityDraft || unavailableCartLine || cart.length === 0
 
   return <>
@@ -1283,14 +1334,18 @@ const payload = {
         </div>
         <aside className="pos-right-column">
           <section className="panel pos-side-summary">
-            <div className="pos-panel-heading"><div><h3>Checkout</h3><span>Cash payment</span></div></div>
+            <div className="pos-panel-heading"><div><h3>Checkout</h3><span>Payment and discount</span></div></div>
             <div className="pos-side-total"><span>Subtotal</span><b>{moneyMinor(subtotalMinor, currency)}</b></div>
-            <div className="pos-side-total"><span>Tax</span><b>{moneyMinor(0, currency)}</b></div>
-            <div className="pos-side-total"><span>Discount</span><b>{moneyMinor(0, currency)}</b></div>
-            <div className="pos-side-grand"><span>Amount due</span><strong>{moneyMinor(subtotalMinor, currency)}</strong></div>
+            <div className="pos-discount-block"><b>Discount</b><div className="pos-discount-controls"><select value={discountType} disabled={cartLocked} aria-label="Discount type" onChange={(event) => setDiscountType(event.target.value as 'percentage' | 'fixed')}><option value="percentage">Percentage</option><option value="fixed">Fixed amount</option></select><input aria-label="Discount value" type="number" min="0" max={discountType === 'percentage' ? 100 : undefined} step={discountType === 'percentage' ? '0.01' : '0.01'} value={discountValue} disabled={cartLocked} onChange={(event) => setDiscountValue(event.target.value)} placeholder={discountType === 'percentage' ? '0%' : '0.00'} /></div>{!discountValid && <small className="pos-error">Discount must be within the subtotal.</small>}</div>
+            <div className="pos-side-total pos-discount-result"><span>Discount amount</span><b>−{moneyMinor(discountMinor, currency)}</b></div>
+            <div className="pos-side-grand"><span>Final payable</span><strong>{moneyMinor(totalMinor, currency)}</strong></div>
+            <div ref={paymentMethodsRef} className={`pos-payment-methods${paymentSelectionError ? ' needs-selection' : ''}`} tabIndex={-1} aria-label="Payment methods"><b>Payment methods</b><label><input type="checkbox" checked={cashSelected} disabled={cartLocked} onChange={(event) => { setCashSelected(event.target.checked); setPaymentSelectionError(false) }} /> Cash</label><label><input type="checkbox" checked={transferSelected} disabled={cartLocked} onChange={(event) => { setTransferSelected(event.target.checked); setPaymentSelectionError(false) }} /> Transfer</label>{paymentSelectionError && <small role="alert">Select at least one payment method.</small>}</div>
             <label className="pos-cash-label" htmlFor="pos-cash-tendered">Cash received</label>
-            <div className="pos-cash-input"><span>{currency}</span><input id="pos-cash-tendered" type="number" min="0" step="0.01" value={cashTendered} disabled={cartLocked} onChange={(event) => setCashTendered(event.target.value)} placeholder="0.00" /></div>
-            <div className="pos-change-row"><span>Change</span><b>{moneyMinor(Math.max(0, roundedTenderMinor - subtotalMinor), currency)}</b></div>
+            <div className="pos-cash-input"><span>{currency}</span><input id="pos-cash-tendered" type="number" min="0" step="0.01" value={cashTendered} disabled={cartLocked || !cashSelected} onChange={(event) => setCashTendered(event.target.value)} placeholder="0.00" /></div>
+            <label className="pos-cash-label" htmlFor="pos-transfer-tendered">Transfer received</label>
+            <div className="pos-cash-input"><span>{currency}</span><input id="pos-transfer-tendered" type="number" min="0" step="0.01" value={transferTendered} disabled={cartLocked || !transferSelected} onChange={(event) => setTransferTendered(event.target.value)} placeholder="0.00" /></div>
+            <div className="pos-side-total"><span>Total received</span><b>{moneyMinor(receivedMinor, currency)}</b></div>
+            {receivedMinor >= totalMinor ? <div className="pos-change-row"><span>Change</span><b>{moneyMinor(Math.max(0, roundedTenderMinor - totalMinor), currency)}</b></div> : <div className="pos-change-row"><span>Outstanding</span><b>{moneyMinor(Math.max(0, totalMinor - receivedMinor), currency)}</b></div>}
             <p>Receipts print automatically to the connected Bluetooth ESC/POS printer after checkout. You can reprint any saved receipt below.</p>
             <div className="pos-supply-customer"><label>Customer name *<input ref={customerNameInput} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={160} disabled={cartLocked || supplyLoading} placeholder="Customer or business" required /></label><label>Phone number *<input ref={customerPhoneInput} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} disabled={cartLocked || supplyLoading} placeholder="Phone number" required /></label></div>
             <button type="button" className="primary-button pos-checkout-button" onClick={submitCheckout} disabled={checkoutDisabled}>
@@ -1442,10 +1497,10 @@ const payload = {
           {printRequest.sale.items.map((item) => <tr key={item.productId}><td>{item.name}<small>{item.sku}{item.barcode ? ` · ${item.barcode}` : ''}</small></td><td>{item.quantity}</td><td>{moneyMinor(item.unitPriceMinor, printRequest.sale.currency)}</td><td>{moneyMinor(item.lineTotalMinor, printRequest.sale.currency)}</td></tr>)}
         </tbody></table>
         <div className="receipt-total"><span>Subtotal</span><b>{moneyMinor(printRequest.sale.subtotalMinor, printRequest.sale.currency)}</b></div>
-        {printRequest.sale.discountMinor > 0 && <div className="receipt-total"><span>Discount</span><b>−{moneyMinor(printRequest.sale.discountMinor, printRequest.sale.currency)}</b></div>}
+        {printRequest.sale.discountMinor > 0 && <div className="receipt-total"><span>Discount {printRequest.sale.discountType === 'percentage' ? `(${printRequest.sale.discountValue ?? 0}%)` : printRequest.sale.discountType === 'fixed' ? '(Fixed)' : ''}</span><b>−{moneyMinor(printRequest.sale.discountMinor, printRequest.sale.currency)}</b></div>}
         {printRequest.sale.taxMinor > 0 && <div className="receipt-total"><span>Tax</span><b>{moneyMinor(printRequest.sale.taxMinor, printRequest.sale.currency)}</b></div>}
         <div className="receipt-total receipt-final-total"><span>Total</span><b>{moneyMinor(printRequest.sale.totalMinor, printRequest.sale.currency)}</b></div>
-        <div className="receipt-payment"><span><b>Payment method:</b> Cash · Paid</span><span><b>Amount received:</b> {moneyMinor(printRequest.sale.payment.amountTenderedMinor, printRequest.sale.currency)}</span><span><b>Change:</b> {moneyMinor(printRequest.sale.payment.changeMinor, printRequest.sale.currency)}</span></div>
+        <div className="receipt-payment"><span><b>Payment method:</b> {printRequest.sale.payment.method === 'cash+transfer' ? 'Cash + Transfer' : printRequest.sale.payment.method === 'transfer' ? 'Transfer' : 'Cash'} · Paid</span><span><b>Cash received:</b> {moneyMinor(printRequest.sale.payment.cashReceivedMinor ?? (printRequest.sale.payment.method === 'cash' ? printRequest.sale.payment.amountTenderedMinor : 0), printRequest.sale.currency)}</span>{printRequest.sale.payment.method !== 'cash' && <span><b>Transfer received:</b> {moneyMinor(printRequest.sale.payment.transferReceivedMinor ?? 0, printRequest.sale.currency)}</span>}<span><b>Total received:</b> {moneyMinor(printRequest.sale.payment.amountTenderedMinor, printRequest.sale.currency)}</span><span><b>Change:</b> {moneyMinor(printRequest.sale.payment.changeMinor, printRequest.sale.currency)}</span></div>
         <p className="receipt-thanks">Thank you for your purchase.</p>
       </div>}
 

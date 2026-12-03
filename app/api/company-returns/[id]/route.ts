@@ -87,7 +87,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           return
         }
 
-        if (!['Awaiting Replacement', 'Partially Replaced'].includes(companyReturn.status)) {
+        if (!['Awaiting Replacement', 'Partially Replaced', 'Partially Received'].includes(companyReturn.status)) {
           throw new ReplacementRequestError('This company return is not awaiting replacement goods', 409)
         }
         const outstandingQuantity = Number(companyReturn.outstandingQuantity)
@@ -114,6 +114,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           quantityReceived,
           receivedAt,
           condition,
+          inventoryEffect: 'restocked',
           notes,
           createdAt: now,
         }
@@ -130,7 +131,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         const updates = {
           totalReceived: Math.round((Number(companyReturn.totalReceived ?? 0) + quantityReceived) * 1000) / 1000,
           outstandingQuantity: nextOutstanding,
-          status: nextOutstanding === 0 ? 'Fully Replaced' : 'Partially Replaced',
+          status: nextOutstanding === 0 ? 'Fully Received' : 'Partially Received',
           replacements,
           history,
           updatedAt: now,
@@ -149,7 +150,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
           type: 'company-replacement-inbound',
           sourceId: id,
           at: receivedDate,
-          description: `Replacement receipt for ${companyReturn.reference} from ${companyReturn.supplierName}`,
+          description: `Goods received back for ${companyReturn.reference} from ${companyReturn.supplierName}`,
         })
 
         const changed = await returns.updateOne(

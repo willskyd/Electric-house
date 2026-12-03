@@ -245,15 +245,34 @@ export async function POST(request: Request) {
       !("items" in body) || !("cashTendered" in body)) {
       throw new CheckoutError("Checkout request is incomplete", 400);
     }
+    const checkoutBody = body as Record<string, unknown>;
     const { idempotencyKey } = body;
     if (typeof idempotencyKey !== "string" || !UUID_PATTERN.test(idempotencyKey)) {
       throw new CheckoutError("Checkout request key is invalid; please retry checkout", 400);
     }
 
-    const items = normalizeCheckoutItems(body.items);
-    const amountTenderedMinor = parseCashTendered(body.cashTendered);
+    const items = normalizeCheckoutItems(checkoutBody.items);
+    const amountTenderedMinor = parseCashTendered(checkoutBody.cashTendered);
+    const hasSplitFields = 'cashReceived' in checkoutBody || 'transferReceived' in checkoutBody || 'cashSelected' in checkoutBody || 'transferSelected' in checkoutBody;
+    const hasExtendedCheckoutFields = hasSplitFields || 'discountType' in checkoutBody || 'discountValue' in checkoutBody || 'customerName' in checkoutBody || 'customerPhone' in checkoutBody;
+    const cashReceivedMinor = hasSplitFields ? parseCashTendered(checkoutBody.cashReceived ?? 0) : amountTenderedMinor;
+    const transferReceivedMinor = hasSplitFields ? parseCashTendered(checkoutBody.transferReceived ?? 0) : 0;
+    const cashSelected = hasSplitFields ? checkoutBody.cashSelected === true : true;
+    const transferSelected = hasSplitFields ? checkoutBody.transferSelected === true : false;
+    if (hasSplitFields && (typeof checkoutBody.cashSelected !== 'boolean' || typeof checkoutBody.transferSelected !== 'boolean' || (!cashSelected && !transferSelected) ||
+      (cashSelected ? cashReceivedMinor <= 0 : cashReceivedMinor !== 0) || (transferSelected ? transferReceivedMinor <= 0 : transferReceivedMinor !== 0) ||
+      cashReceivedMinor + transferReceivedMinor !== amountTenderedMinor)) {
+      throw new CheckoutError('Payment methods and received amounts do not match', 400);
+    }
+    const discountType = checkoutBody.discountType === 'fixed' ? 'fixed' : checkoutBody.discountType === 'percentage' ? 'percentage' : checkoutBody.discountType === undefined ? 'fixed' : null;
+    const discountValue = checkoutBody.discountValue === undefined ? 0 : checkoutBody.discountValue;
+    if (!discountType || typeof discountValue !== 'number' || !Number.isFinite(discountValue) || discountValue < 0 ||
+      (discountType === 'percentage' && discountValue > 100) || Math.abs(discountValue * 100 - Math.round(discountValue * 100)) > 0.000001) {
+      throw new CheckoutError('Discount details are invalid', 400);
+    }
+    const hashPayload = { items: items.map(({ productId, quantityMilli, unitPriceMinor }) => ({ productId, quantityMilli, unitPriceMinor })), amountTenderedMinor };
     const requestHash = createHash("sha256")
-      .update(JSON.stringify({ items: items.map(({ productId, quantityMilli, unitPriceMinor }) => ({ productId, quantityMilli, unitPriceMinor })), amountTenderedMinor }))
+      .update(JSON.stringify(hasExtendedCheckoutFields ? { ...hashPayload, cashReceivedMinor, transferReceivedMinor, cashSelected, transferSelected, discountType, discountValue, customerName: checkoutBody.customerName ?? '', customerPhone: checkoutBody.customerPhone ?? '' } : hashPayload))
       .digest("hex");
 
     const client = await clientPromise();
@@ -324,9 +343,10 @@ export async function POST(request: Request) {
         if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor < 0) {
           throw new CheckoutError("The cart total is outside the supported range", 400);
         }
-        if (amountTenderedMinor < subtotalMinor) {
-          throw new CheckoutError("Cash received is less than the amount due", 400);
-        }
+        const discountMinor = discountType === 'percentage' ? Math.round(subtotalMinor * discountValue / 100) : Math.round(discountValue * 100);
+        if (!Number.isSafeInteger(discountMinor) || discountMinor < 0 || discountMinor > subtotalMinor) throw new CheckoutError('Discount cannot exceed the sale subtotal', 400);
+        const totalMinor = subtotalMinor - discountMinor;
+        if (amountTenderedMinor < totalMinor) throw new CheckoutError('Total received is less than the amount due', 400);
 
         const createdAt = new Date();
         for (const item of items) {
@@ -374,14 +394,20 @@ export async function POST(request: Request) {
           createdAt,
           items: saleLines,
           subtotalMinor,
-          discountMinor: 0,
+          discountMinor,
+          discountType,
+          discountValue,
           taxMinor: 0,
-          totalMinor: subtotalMinor,
+          totalMinor,
+          ...(typeof checkoutBody.customerName === 'string' && checkoutBody.customerName.trim() ? { customerName: checkoutBody.customerName.trim().slice(0, 160) } : {}),
+          ...(typeof checkoutBody.customerPhone === 'string' && checkoutBody.customerPhone.trim() ? { customerPhone: checkoutBody.customerPhone.trim().slice(0, 40) } : {}),
           payment: {
-            method: "cash",
+            method: cashSelected && transferSelected ? "cash+transfer" : transferSelected ? "transfer" : "cash",
             status: "paid",
             amountTenderedMinor,
-            changeMinor: amountTenderedMinor - subtotalMinor,
+            cashReceivedMinor,
+            transferReceivedMinor,
+            changeMinor: amountTenderedMinor - totalMinor,
           },
           requestHash,
         };

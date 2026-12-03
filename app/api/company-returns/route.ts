@@ -1,7 +1,7 @@
 import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from 'node:crypto'
 import clientPromise from '@/lib/mongodb'
-import { ensureCollections, isTransactionUnavailable, MOVEMENT_COLLECTION, recordStockMovement } from '@/lib/inventory'
+import { applyStockDelta, ensureCollections, InventoryError, isTransactionUnavailable, MOVEMENT_COLLECTION, readLowStockThreshold, recordStockMovement } from '@/lib/inventory'
 import { NextResponse } from 'next/server'
 
 const DB = ELECTRIC_HOUSE_DB
@@ -140,11 +140,8 @@ export async function POST(request: Request) {
         })
         const product = await db.collection('products').findOne({ id: value.productId }, { session })
         if (!product) throw new CompanyReturnRequestError('Stock movement could not be linked to a product', 409)
-        const stock = Number(product.stock ?? 0)
-        const settings = await db.collection<{ lowStockThreshold?: number }>('settings').findOne({ key: 'workspace' }, { session })
-        const lowStockThreshold = Number(settings?.lowStockThreshold ?? 30)
-        const nextStock = stock - value.quantityReturned
-        await db.collection('products').updateOne({ id: value.productId, stock }, { $set: { stock: nextStock, status: nextStock <= 0 ? 'Out of stock' : nextStock <= lowStockThreshold ? 'Low stock' : 'In stock' } }, { session })
+        const threshold = await readLowStockThreshold(db, session)
+        await applyStockDelta(db.collection('products') as any, product as any, -value.quantityReturned, threshold, session)
       }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } })
     } finally {
       await session.endSession()
@@ -173,7 +170,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(response, { status: 201 })
   } catch (error) {
-    if (error instanceof CompanyReturnRequestError) return NextResponse.json({ message: error.message }, { status: error.status })
+    if (error instanceof CompanyReturnRequestError || error instanceof InventoryError) return NextResponse.json({ message: error.message }, { status: error.status })
     if (isTransactionUnavailable(error)) return NextResponse.json({ message: 'Company return stock changes require MongoDB transaction support; no changes were applied' }, { status: 503 })
     console.error('Failed to create company return', error)
     return NextResponse.json({ message: 'Company return could not be saved' }, { status: 500 })

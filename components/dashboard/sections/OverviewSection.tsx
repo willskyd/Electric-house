@@ -71,8 +71,8 @@ export function OverviewSection({
         </button>
         <button onClick={() => onGo('New Stocks')}>
           <ClipboardList />
-          <b>Recent stock</b>
-          <span>Review incoming inventory</span>
+          <b>Reserve</b>
+          <span>Review reserved inventory</span>
           <ArrowUpRight />
         </button>
       </div>

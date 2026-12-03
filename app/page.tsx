@@ -19,6 +19,7 @@ import {
   Menu,
   MoreHorizontal,
   Package,
+  Pencil,
   Printer,
   Plus,
   Search,
@@ -29,6 +30,7 @@ import {
   Store,
   Sun,
   Moon,
+  Trash2,
   UserRound,
   Users,
   WalletCards,
@@ -172,6 +174,8 @@ export default function Page() {
   const settingsSaveLock = useRef(false)
   const [productSaving, setProductSaving] = useState(false)
   const productSaveLock = useRef(false)
+  const [debtSaving, setDebtSaving] = useState(false)
+  const debtSaveLock = useRef(false)
   const [deletingProductId, setDeletingProductId] = useState<number | null>(null)
   const productDeleteLock = useRef(false)
   const [sidebar, setSidebar] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 768 : true))
@@ -785,69 +789,53 @@ const formatCurrency = (amount: number) => {
 
   const addDebt = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (debtSaveLock.current) return
+    debtSaveLock.current = true
+    setDebtSaving(true)
     const form = new FormData(e.currentTarget)
     const customer = String(form.get('customer') || '').trim()
-    const item = String(form.get('item') || '').trim()
-    const receiptNumber = String(form.get('receiptNumber') || '').trim()
-    const amount = Number(form.get('amount'))
+    let lines: Array<{ productId: number; quantity: number }>
+    try { lines = JSON.parse(String(form.get('lines') || '[]')) } catch { lines = [] }
     const idempotencyKey = String(form.get('idempotencyKey') || '') || crypto.randomUUID()
 
-    if (!customer || !item || !Number.isFinite(amount) || amount <= 0) {
-      setToast('Enter a customer, items bought, and a valid amount')
+    if (!customer || !Array.isArray(lines) || lines.length === 0) {
+      setToast('Enter a customer and add at least one stock item')
+      debtSaveLock.current = false
+      setDebtSaving(false)
       return
     }
 
     try {
       const createdAt = new Date().toISOString()
       const invoice = `DEBT-${Date.now().toString(36).toUpperCase()}-${idempotencyKey.slice(0, 6).toUpperCase()}`
-      const payload = { idempotencyKey, customer, item, receiptNumber, amount, invoice, due: '30 days', createdAt }
-      const localDebt: Debt = { id: `offline-${idempotencyKey}`, customer, invoice, ...(receiptNumber ? { receiptNumber } : {}), items: [{ name: item, price: amount }], amount: Number(amount.toFixed(2)), payments: [], due: '30 days', createdAt }
-      const queueDebt = async () => {
-        await saveLocalRecordAndOperation('debts', localDebt.id, localDebt, {
-          id: idempotencyKey, type: 'debt.create', label: `Create debt ${invoice}`, target: '/api/debts', method: 'POST', payload,
-          recordCollection: 'debts', recordId: localDebt.id,
-        })
-      }
-      let savedDebt = localDebt
-      let queued = false
-    let response: Response | null = null
-    if (shouldAttemptServerRequest()) {
+      const payload = { idempotencyKey, customer, lines, invoice, due: '30 days', createdAt }
+      if (!shouldAttemptServerRequest()) throw new Error('Debt saving needs a server stock check. Reconnect before saving; your form is still open.')
+      let response: Response
       try { response = await fetch('/api/debts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }) }
-      catch (error) {
-        if (!(error instanceof TypeError)) throw error
-        await queueDebt(); queued = true
-      }
-    } else {
-      await queueDebt(); queued = true
-    }
-    if (!queued && response) {
+      catch (error) { if (error instanceof TypeError) throw new Error('Debt could not reach the server for its stock check. Your form is still open.'); throw error }
       if (!response.ok) {
-        if (await shouldQueueAfterServerFailure(response)) {
-          await queueDebt()
-          queued = true
-        } else {
-          const result = await response.json().catch(() => null)
-          throw new Error(typeof result?.message === 'string' ? result.message : `Debt save failed (${response.status})`)
-        }
-      } else {
         const result = await response.json().catch(() => null)
-        savedDebt = result as Debt
-        await writeLocalRecord('debts', savedDebt.id, savedDebt, false)
+        throw new Error(typeof result?.message === 'string' ? result.message : `Debt save failed (${response.status})`)
       }
-      }
+      const result = await response.json().catch(() => null)
+      const savedDebt = result as Debt
+      await writeLocalRecord('debts', savedDebt.id, savedDebt, false)
       setDebts((current) => [savedDebt, ...current.filter((debt) => debt.id !== savedDebt.id)])
+      try { await refreshProducts() } catch (refreshError) { console.warn('Debt saved but inventory refresh failed:', refreshError); setToast('Debt saved, but inventory could not refresh. Reload before another stock operation.') }
       setModal(null)
-      if (queued) window.dispatchEvent(new Event('electric-house-queue-changed'))
       notify(
-        queued ? `Debt saved locally for ${savedDebt.customer}` : `Debt saved for ${savedDebt.customer}`,
-        `Invoice: ${savedDebt.invoice}. ${savedDebt.receiptNumber ? `Receipt RN: ${savedDebt.receiptNumber}. ` : ''}Total: ${money(savedDebt.amount, settings.currency)}.${queued ? ' Pending manual synchronization.' : ''}`,
+        `Debt saved for ${savedDebt.customer}`,
+        `Invoice: ${savedDebt.invoice}. Total: ${money(savedDebt.amount, settings.currency)}.`,
         true,
         { type: 'debt', amount: savedDebt.amount, currency: settings.currency, customer: savedDebt.customer, invoice: savedDebt.invoice, remaining: savedDebt.amount },
       )
-      setToast(queued ? 'Debt saved on this device · waiting for Sync Now' : 'Debt saved to MongoDB')
+      setToast('Debt saved to MongoDB')
     } catch (error) {
       console.error('Failed to save debt:', error)
       setToast(error instanceof Error ? error.message : 'Debt could not be saved')
+    } finally {
+      debtSaveLock.current = false
+      setDebtSaving(false)
     }
   }
 
@@ -941,7 +929,7 @@ const formatCurrency = (amount: number) => {
   }
 }
 
-  const sectionHeading = section
+  const sectionHeading = section === 'New Stocks' ? 'Reserve' : section
 
   return (
     <div className={dark ? 'app-shell dark' : 'app-shell'}>
@@ -984,7 +972,7 @@ const formatCurrency = (amount: number) => {
             {!['Overview', 'Paid', 'Settings', 'Team members', 'Inbox', 'Store', 'Transfers', 'Pending', 'Returns', 'Sync Center'].includes(section) && (
               <button className="primary-button" onClick={() => setModal(section === 'Debt' ? 'debt' : section === 'New Stocks' ? 'receipt' : 'product')}>
                 <Plus />
-                {section === 'Debt' ? 'Add debt' : section === 'New Stocks' ? 'Record stock' : 'Add product'}
+                {section === 'Debt' ? 'Add debt' : section === 'New Stocks' ? 'Record reserve stock' : 'Add product'}
               </button>
             )}
           </div>}
@@ -1003,7 +991,7 @@ const formatCurrency = (amount: number) => {
             onActivity={(text, detail) => { void notify(text, detail, true, { type: 'system' }) }}
           />}
 
-          {section === 'Returns' && <ReturnsSection currency={settings.currency} />}
+          {section === 'Returns' && <ReturnsSection currency={settings.currency} onInventoryChanged={async () => { try { await refreshProducts() } catch (error) { console.warn('Return saved but inventory refresh failed:', error) } }} />}
           {section === 'Sync Center' && <SyncCenter currency={settings.currency} />}
 
           <PosCart active={section === 'POS'} products={products} productsLoading={productsLoading} productsError={productsError} currency={settings.currency} workspace={settings.workspace} lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)} onLocalSale={(stockUpdates) => setProducts(stockUpdates)} onRefreshProducts={refreshPosProducts} onOpen={() => go('POS')} onOrderCreated={(order) => { setPendingOrders((current) => [order, ...current.filter((item) => item.id !== order.id)]); void notify('New pending order', `${order.reference} · ${order.customerName || 'Walk-in customer'} · ${money(order.totalMinor / 100, settings.currency)}`, true, { type: 'system' }) }} onRegisterPrint={(print) => { pendingPrinter.current = print }} />
@@ -1217,10 +1205,10 @@ const formatCurrency = (amount: number) => {
 
           {(section === 'Debt' || section === 'Paid') && (
             <>
-              <div className="debt-total">
+              <div className="debt-total" style={{ padding: '24px 28px', marginBottom: 20, borderTop: 0 }}>
                 <div>
                   <span>{section === 'Paid' ? 'Total paid history' : 'Total Outstanding Debt'}</span>
-                  <strong>
+                  <strong style={{ fontSize: 'clamp(24px, 4vw, 34px)', fontWeight: 700 }}>
                     {section === 'Paid'
                       ? money(
                      debts
@@ -1393,7 +1381,8 @@ const formatCurrency = (amount: number) => {
         {modal && modal !== 'detail' && (
           <RecordModal
           type={modal}
-          saving={productSaving}
+          saving={modal === 'debt' ? debtSaving : productSaving}
+          products={products}
           onClose={() => setModal(null)}
            onSubmit={
               modal === 'product'
@@ -2281,7 +2270,7 @@ function DebtDetail({
               const isOriginalSavedItem = isSavedDebt && index < debt.items.length
 
               return (
-                <div className="debt-item-note-row" key={`debt-item-${index}`}>
+                <div className="debt-item-note-row" key={`debt-item-${index}`} style={{ overflow: 'hidden', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)' }}>
                   <textarea
                     aria-label={`Item details ${index + 1}`}
                     disabled={readOnly || isOriginalSavedItem}
@@ -2290,7 +2279,11 @@ function DebtDetail({
                     rows={2}
                     maxLength={4000}
                     placeholder="Describe the items bought"
+                    style={{ border: 0, borderRadius: 0, background: 'transparent', fontWeight: 700 }}
                   />
+                  <small style={{ display: 'block', padding: '7px 8px', borderTop: '1px solid var(--line)', color: 'var(--muted)', fontSize: 11, fontWeight: 600 }}>
+                    Quantity bought: {typeof item.quantity === 'number' ? item.quantity.toLocaleString() : 'Not recorded'}
+                  </small>
                 </div>
               )
             })}
@@ -2334,22 +2327,52 @@ function DebtDetail({
 }
 
 
-function DebtComposer({ onClose, onSubmit }: {
+function DebtComposer({ onClose, onSubmit, products, saving = false }: {
   onClose: () => void
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
+  products: Product[]
+  saving?: boolean
 }) {
   const [customer, setCustomer] = useState('')
-  const [item, setItem] = useState('')
-  const [amount, setAmount] = useState('')
+  const [selectedProduct, setSelectedProduct] = useState('')
+  const [quantity, setQuantity] = useState('1')
+  const [lines, setLines] = useState<Array<{ productId: number; quantity: number }>>([])
+  const [editing, setEditing] = useState<number | null>(null)
+  const [editQuantity, setEditQuantity] = useState('')
+  const [error, setError] = useState('')
   const idempotencyRef = useRef<HTMLInputElement>(null)
 
-  const amountValue = Number(amount)
-  const canSubmit = customer.trim().length > 0 && item.trim().length > 0 &&
-    amount.trim() !== '' && Number.isFinite(amountValue) && amountValue > 0
+  const productFor = (id: number) => products.find((product) => product.id === id)
+  const availableProducts = products.filter((product) => product.stock - Number(product.reservedStock ?? 0) > 0)
+  const totalMinor = lines.reduce((sum, line) => sum + Math.round((productFor(line.productId)?.price ?? 0) * 100) * line.quantity, 0)
+  const canSubmit = customer.trim().length > 0 && lines.length > 0 && totalMinor > 0 && !saving
+  const resetKey = () => { if (idempotencyRef.current) idempotencyRef.current.value = '' }
+  const addItem = () => {
+    const productId = Number(selectedProduct)
+    const product = productFor(productId)
+    const requested = Number(quantity)
+    const existing = lines.find((line) => line.productId === productId)
+    const available = product ? Math.max(0, product.stock - Number(product.reservedStock ?? 0)) : 0
+    if (!product || !Number.isSafeInteger(requested) || requested <= 0 || available <= 0 || requested + (existing?.quantity ?? 0) > available) {
+      setError(!product ? 'Choose a valid product.' : available <= 0 ? 'There is no available stock for this product.' : `Enter a whole quantity within ${available} available units.`)
+      return
+    }
+    setLines((current) => existing ? current.map((line) => line.productId === productId ? { ...line, quantity: requested + line.quantity } : line) : [...current, { productId, quantity: requested }])
+    setError(''); setSelectedProduct(''); setQuantity('1'); resetKey()
+  }
+  const saveEdit = (productId: number) => {
+    const product = productFor(productId)
+    const nextQuantity = Number(editQuantity)
+    const available = product ? Math.max(0, product.stock - Number(product.reservedStock ?? 0)) : 0
+    if (!product || !Number.isSafeInteger(nextQuantity) || nextQuantity < 1 || nextQuantity > available) { setError(`Enter a whole quantity from 1 to ${available}.`); return }
+    setLines((current) => current.map((line) => line.productId === productId ? { ...line, quantity: nextQuantity } : line))
+    setEditing(null); setError(''); resetKey()
+  }
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     if (!canSubmit) {
       event.preventDefault()
+      setError('Enter the customer name and add at least one product from stock.')
       return
     }
     if (idempotencyRef.current && !idempotencyRef.current.value) {
@@ -2369,28 +2392,30 @@ function DebtComposer({ onClose, onSubmit }: {
       </div>
       <form onSubmit={submit} noValidate>
         <label>Customer name
-          <input name="customer" value={customer} onChange={(event) => { setCustomer(event.target.value); if (idempotencyRef.current) idempotencyRef.current.value = '' }} maxLength={120} required placeholder="Customer name" />
+          <input name="customer" value={customer} onChange={(event) => { setCustomer(event.target.value); resetKey() }} maxLength={120} required placeholder="Customer name" />
         </label>
-        <label>Items bought
-          <textarea name="item" value={item} onChange={(event) => { setItem(event.target.value); if (idempotencyRef.current) idempotencyRef.current.value = '' }} required rows={5} maxLength={4000} placeholder="Describe the items bought" />
-        </label>
-        <label>Receipt number (RN)
-          <input name="receiptNumber" maxLength={100} placeholder="Enter receipt number" onChange={() => { if (idempotencyRef.current) idempotencyRef.current.value = '' }} />
-        </label>
-        <label>Amount
-          <input name="amount" type="number" min="0.01" max="1000000000" step="0.01" value={amount} onChange={(event) => { setAmount(event.target.value); if (idempotencyRef.current) idempotencyRef.current.value = '' }} required placeholder="0.00" />
-        </label>
+        <section className="debt-pick-items"><h3>Pick Items</h3>
+          <div className="debt-pick-row"><label>Product<SearchableProductSelect products={availableProducts} value={selectedProduct} onChange={setSelectedProduct} label="Search debt products" placeholder="Search name, SKU, model, or barcode" emptyMessage="No matching stock products found." availabilityLabel={(item) => `${Math.max(0, item.stock - Number(item.reservedStock ?? 0)).toLocaleString()} available · ${money(item.price)}`} /></label><label>Quantity<input type="number" min="1" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label></div>
+          {selectedProduct && productFor(Number(selectedProduct)) && <small>{productFor(Number(selectedProduct))!.name} · Stock {productFor(Number(selectedProduct))!.stock - Number(productFor(Number(selectedProduct))!.reservedStock ?? 0)} · Unit {money(productFor(Number(selectedProduct))!.price)} · Line total {money(productFor(Number(selectedProduct))!.price * (Number(quantity) || 0))}</small>}
+          <button type="button" className="secondary-button" onClick={addItem}><Plus size={16} /> Add item</button>
+        </section>
+        <section className="debt-items-bought"><div className="debt-items-heading"><h3>Items Bought</h3><span>{lines.length} item{lines.length === 1 ? '' : 's'}</span></div>
+          <div className="debt-items-list">{lines.length ? lines.map((line) => { const product = productFor(line.productId); if (!product) return null; const available = product.stock - Number(product.reservedStock ?? 0); return <article className="debt-item-row" key={line.productId}><div><b>{product.name}</b><small>Qty {line.quantity} · Unit {money(product.price)} · Total {money(product.price * line.quantity)}</small>{editing === line.productId && <div className="debt-item-edit"><span>Available: {available}</span><input type="number" min="1" max={available} step="1" value={editQuantity} onChange={(event) => setEditQuantity(event.target.value)} aria-label={`New quantity for ${product.name}`} /><button type="button" className="secondary-button" onClick={() => saveEdit(line.productId)}>Save</button></div>}</div><div className="debt-item-actions"><button type="button" className="pos-icon-action" aria-label={`Edit ${product.name}`} onClick={() => { setEditing(line.productId); setEditQuantity(String(line.quantity)); setError('') }}><Pencil size={16} /></button><button type="button" className="pos-icon-action" aria-label={`Remove ${product.name}`} onClick={() => { setLines((current) => current.filter((item) => item.productId !== line.productId)); resetKey() }}><Trash2 size={16} /></button></div></article> }) : <p className="debt-items-empty">Choose stock products and add them here.</p>}</div>
+        </section>
+        <div className="debt-total" style={{ padding: '12px 14px', margin: 0, border: '1px solid var(--line)', borderRadius: 9, background: 'var(--soft)', color: 'var(--fg)' }}><span style={{ color: 'var(--muted)', textTransform: 'none', letterSpacing: 'normal' }}>Total debt</span><strong style={{ margin: 0, color: 'var(--fg)', fontSize: 17, fontWeight: 700 }}>{money(totalMinor / 100)}</strong></div>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <input type="hidden" name="lines" value={JSON.stringify(lines)} />
         <input type="hidden" name="idempotencyKey" ref={idempotencyRef} defaultValue="" />
         <div className="modal-actions">
-          <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
-          <button className="primary-button" type="submit" disabled={!canSubmit}><Check />Save record</button>
+          <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Cancel</button>
+          <button className="primary-button" type="submit" disabled={!canSubmit}>{saving ? 'Saving...' : <><Check /> Save debt</>}</button>
         </div>
       </form>
     </div>
   </div>
 }
 
-function RecordModal({ type, onClose, onSubmit, saving = false }: { type: 'product' | 'debt' | 'receipt' | 'login' | 'detail'; onClose: () => void; onSubmit: (e: React.FormEvent<HTMLFormElement>) => void; saving?: boolean }) {  if (type === 'debt') return <DebtComposer onClose={onClose} onSubmit={onSubmit} />
+function RecordModal({ type, onClose, onSubmit, products = [], saving = false }: { type: 'product' | 'debt' | 'receipt' | 'login' | 'detail'; onClose: () => void; onSubmit: (e: React.FormEvent<HTMLFormElement>) => void; products?: Product[]; saving?: boolean }) {  if (type === 'debt') return <DebtComposer onClose={onClose} onSubmit={onSubmit} products={products} saving={saving} />
   return <div className="modal-backdrop" onMouseDown={(e) => e.currentTarget === e.target && onClose()}>
     <div className="modal">
       <div className="modal-header"><div><div className="eyebrow">Workspace action</div><h2>{type === 'product' ? 'Add new product' : type === 'receipt' ? 'Record stock receipt' : 'Workspace action'}</h2></div><button className="icon-button" onClick={onClose}><X /></button></div>
