@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import clientPromise from "@/lib/mongodb";
 import { applyStockDelta, ensureCollections, InventoryError, INVENTORY_DB, InventoryProduct, isTransactionUnavailable, MOVEMENT_COLLECTION, parseDate, recordStockMovement, readLowStockThreshold, StringIdDocument, withInventoryTransaction } from "@/lib/inventory";
 
@@ -41,8 +42,13 @@ function parseBody(value: unknown) {
   return { idempotencyKey, productId, cartons, individualUnits, unitsPerCarton: parsedUnitsPerCarton, totalUnits, receivedAt, supplier, deliveryReference, notes, requestHash: createHash("sha256").update(JSON.stringify(valueToHash)).digest("hex") };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can view Store receipts" }, { status: 403 });
+    }
     const client = await clientPromise();
     const records = await client.db(INVENTORY_DB).collection<Receipt>(COLLECTION)
       .find({}, { projection: { requestHash: 0 } }).sort({ receivedAt: -1, createdAt: -1 }).toArray();
@@ -55,6 +61,11 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can record Store receipts" }, { status: 403 });
+    }
     let raw: unknown;
     try { raw = await request.json(); } catch { throw new InventoryError("Request body must be valid JSON"); }
     const input = parseBody(raw);

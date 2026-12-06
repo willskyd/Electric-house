@@ -11,6 +11,7 @@ export type QueuedOperation = {
   target: string
   method: 'POST' | 'PATCH' | 'DELETE'
   dependsOn?: string | string[]
+  ownerKey?: string
   recordCollection?: string
   recordId?: string | number
   error?: string
@@ -292,6 +293,76 @@ export async function saveLocalRecordsAndOperation(
     transaction.onabort = () => reject(storageError(transaction.error, 'Local record and pending operation could not be saved'))
   })
   return savedOperation
+}
+
+/** Atomically save an offline debt, its queue operation, and its local stock deductions. */
+export async function saveOfflineDebtAndOperation<T extends { id: string | number }>(
+  debt: T,
+  operation: Omit<QueuedOperation, 'id' | 'createdAt' | 'status'> & { id?: string },
+  lines: Array<{ productId: number; quantity: number }>,
+  lowStockThreshold: number,
+): Promise<Array<Record<string, unknown>>> {
+  const operationValue: QueuedOperation = { ...operation, id: operation.id ?? crypto.randomUUID(), createdAt: new Date().toISOString(), status: 'pending', recordCollection: 'debts', recordId: debt.id }
+  if (!lines.length || !Number.isFinite(lowStockThreshold) || lowStockThreshold < 0) throw new Error('Debt stock details are invalid; nothing was saved locally.')
+  const quantities = new Map<number, number>()
+  for (const line of lines) {
+    if (!Number.isSafeInteger(line.productId) || line.productId <= 0 || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) throw new Error('Debt quantities must be whole numbers; nothing was saved locally.')
+    quantities.set(line.productId, (quantities.get(line.productId) ?? 0) + line.quantity)
+  }
+  const db = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([RECORDS, STORE], 'readwrite')
+    const records = transaction.objectStore(RECORDS)
+    const operations = transaction.objectStore(STORE)
+    const updates: Array<Record<string, unknown>> = []
+    let validationError = ''
+    let duplicateOperation = false
+    const existing = operations.get(operationValue.id)
+    existing.onsuccess = () => {
+      const prior = existing.result as QueuedOperation | undefined
+      if (prior) {
+        const same = prior.type === operationValue.type && prior.target === operationValue.target && prior.method === operationValue.method && JSON.stringify(prior.payload) === JSON.stringify(operationValue.payload)
+        if (!same) validationError = 'This debt operation ID already contains different data.'
+        else if (prior.status === 'synchronized') validationError = 'This debt operation has already synchronized; use a new operation ID.'
+        else duplicateOperation = true
+        if (validationError) transaction.abort()
+        return
+      }
+      let remaining = quantities.size
+      const finish = () => {
+        if (remaining || validationError) return
+        const timestamp = operationValue.createdAt
+        for (const product of updates) records.put({ key: `products:${String(product.id)}`, collection: 'products', id: product.id as number, value: product, dirty: true, updatedAt: timestamp } satisfies CachedRecord)
+        records.put({ key: `debts:${String(debt.id)}`, collection: 'debts', id: debt.id, value: debt, dirty: true, updatedAt: timestamp } satisfies CachedRecord)
+        operations.add(operationValue)
+      }
+      for (const [productId, quantity] of quantities) {
+        const request = records.get(`products:${String(productId)}`)
+        request.onsuccess = () => {
+          const cached = request.result as CachedRecord | undefined
+          const product = cached?.value as Record<string, unknown> | undefined
+          const stock = Number(product?.stock)
+          const reserved = Number(product?.reservedStock ?? 0)
+          const available = stock - reserved
+          if (!cached || cached.tombstone || !product || product.id !== productId || !Number.isFinite(stock) || !Number.isFinite(reserved)) validationError ||= `Product ${productId} is not available in local inventory.`
+          else if (!Number.isSafeInteger(quantity) || quantity <= 0 || available < quantity) validationError ||= `Insufficient locally available stock for ${String(product.name ?? 'product')}. Available: ${Math.max(0, available)}.`
+          else if (String(product.status ?? '').trim().toLowerCase() === 'discontinued') validationError ||= `${String(product.name ?? 'Product')} is discontinued and cannot be sold.`
+          else {
+            const nextStock = stock - quantity
+            updates.push({ ...product, stock: nextStock, status: nextStock <= 0 ? 'Out of stock' : nextStock <= lowStockThreshold ? 'Low stock' : 'In stock' })
+          }
+          remaining -= 1
+          if (validationError) transaction.abort()
+          else finish()
+        }
+        request.onerror = () => { validationError ||= 'Could not read cached inventory.'; transaction.abort() }
+      }
+    }
+    existing.onerror = () => { validationError = 'Could not check the local debt operation history.'; transaction.abort() }
+    transaction.oncomplete = () => resolve(duplicateOperation ? [] : updates)
+    transaction.onerror = () => reject(storageError(transaction.error, validationError || 'Debt, stock, and queued operation could not be saved locally'))
+    transaction.onabort = () => reject(storageError(transaction.error, validationError || 'Debt, stock, and queued operation could not be saved locally'))
+  })
 }
 
 export async function saveOfflineSaleAndOperation<T extends { id: string }>(

@@ -5,7 +5,7 @@ import { money } from './utils'
 import { FiCheck, FiClock } from 'react-icons/fi'
 import { saveLocalRecordAndOperation, shouldAttemptServerRequest, writeLocalRecord } from '@/lib/offline-queue'
 
-export async function persistRead(activity: Activity) {
+export async function persistRead(activity: Activity, activityCollection: string, ownerKey: string) {
   const operationId = crypto.randomUUID()
   const updated = { ...activity, read: true }
   const payload = { read: true, operationId }
@@ -16,14 +16,24 @@ export async function persistRead(activity: Activity) {
   }
   if (response?.ok) {
     const saved = await response.json().catch(() => updated)
-    await writeLocalRecord('activities', activity.id, saved, false)
+    await writeLocalRecord(activityCollection, activity.id, saved, false)
     return
   }
   if (response) {
     const result = await response.json().catch(() => null)
     throw new Error(typeof result?.message === 'string' ? result.message : 'Failed to mark notification as read')
   }
-  await saveLocalRecordAndOperation('activities', activity.id, updated, { id: operationId, type: 'activity.read', label: `Mark activity ${activity.id} as read`, target: `/api/activities/${activity.id}`, method: 'PATCH', payload, recordCollection: 'activities', recordId: activity.id })
+  await saveLocalRecordAndOperation(activityCollection, activity.id, updated, {
+    id: operationId,
+    type: 'activity.read',
+    label: `Mark activity ${activity.id} as read`,
+    target: `/api/activities/${activity.id}`,
+    method: 'PATCH',
+    payload,
+    recordCollection: activityCollection,
+    recordId: activity.id,
+    ownerKey,
+  })
   window.dispatchEvent(new Event('electric-house-queue-changed'))
 }
 
@@ -32,11 +42,15 @@ export function Inbox({
   selectedInbox,
   setSelectedInbox,
   setActivities,
+  activityCollection,
+  ownerKey,
 }: {
   activities: Activity[]
   selectedInbox: Activity | null
   setSelectedInbox: Dispatch<SetStateAction<Activity | null>>
   setActivities: Dispatch<SetStateAction<Activity[]>>
+  activityCollection: string
+  ownerKey: string
 }) {
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('All')
@@ -55,7 +69,7 @@ export function Inbox({
     setSelectedInbox({ ...activity, read: true })
 
     try {
-      await persistRead(activity)
+      await persistRead(activity, activityCollection, ownerKey)
     } catch (error) {
       console.error('Failed to mark notification as read:', error)
     }
@@ -75,7 +89,7 @@ export function Inbox({
     try {
       const unreadActivities = activities.filter((item) => !item.read)
 
-      await Promise.all(unreadActivities.map((activity) => persistRead(activity)))
+      await Promise.all(unreadActivities.map((activity) => persistRead(activity, activityCollection, ownerKey)))
     } catch (error) {
       console.error('Failed to mark all notifications as read:', error)
     }

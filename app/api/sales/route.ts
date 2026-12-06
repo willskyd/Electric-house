@@ -4,6 +4,7 @@ import type { ClientSession, Document } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { NextResponse } from "next/server";
 import { ensureCollections, MOVEMENT_COLLECTION, recordStockMovement } from "@/lib/inventory";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const SALES_COLLECTION = "sales";
@@ -28,6 +29,9 @@ type SaleDocument = Document & {
   createdAt: Date;
   requestHash: string;
   items: Array<{ productId: number; quantity: number }>;
+  createdByUserId?: string;
+  createdByEmail?: string;
+  createdByRole?: "admin" | "manager" | "salesperson";
 };
 
 class CheckoutError extends Error {
@@ -160,6 +164,10 @@ function parseCashTendered(value: unknown): number {
 
 export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) return NextResponse.json({ message: "Access denied" }, { status: 403 });
+
     const client = await clientPromise();
     const db = client.db(DB_NAME);
     const url = new URL(request.url);
@@ -172,6 +180,9 @@ export async function GET(request: Request) {
       { status: { $not: /^(cancelled|void|refunded)$/i } },
       { "payment.status": { $not: /^(cancelled|void|refunded)$/i } },
     ];
+    if (authSession.role === "salesperson") {
+      clauses.push({ createdByUserId: authSession.userId });
+    }
     const from = params.get("from");
     const to = params.get("to");
     if (from) {
@@ -241,6 +252,10 @@ export async function POST(request: Request) {
   }
 
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) return NextResponse.json({ message: "Access denied" }, { status: 403 });
+
     if (typeof body !== "object" || body === null || !("idempotencyKey" in body) ||
       !("items" in body) || !("cashTendered" in body)) {
       throw new CheckoutError("Checkout request is incomplete", 400);
@@ -289,6 +304,9 @@ export async function POST(request: Request) {
       await session.withTransaction(async () => {
         const existingSale = await sales.findOne({ _id: idempotencyKey }, { session });
         if (existingSale) {
+          if (authSession.role === "salesperson" && existingSale.createdByUserId !== authSession.userId) {
+            throw new CheckoutError("This checkout reference belongs to another user", 403);
+          }
           if (existingSale.requestHash !== requestHash) {
             throw new CheckoutError("This checkout key was already used for a different cart", 409);
           }
@@ -323,7 +341,7 @@ export async function POST(request: Request) {
           if (typeof product.price !== "number" || !Number.isFinite(product.price) || product.price < 0 || product.price > Number.MAX_SAFE_INTEGER / 100) {
             throw new CheckoutError(`${product.name} has an invalid selling price`, 409);
           }
-         const unitPriceMinor = item.unitPriceMinor ?? Math.round(product.price * 100);
+          const unitPriceMinor = item.unitPriceMinor ?? Math.round(product.price * 100);
           const lineTotalMinor = Math.round(unitPriceMinor * item.quantityMilli / 1000);
           if (!Number.isSafeInteger(lineTotalMinor) || lineTotalMinor < 0) {
          throw new CheckoutError(`${product.name} has an invalid line total`,400 );
@@ -392,6 +410,9 @@ export async function POST(request: Request) {
           businessName: workspace,
           currency,
           createdAt,
+          createdByUserId: authSession.source === "staff" ? authSession.userId : undefined,
+          createdByEmail: authSession.email,
+          createdByRole: authSession.role,
           items: saleLines,
           subtotalMinor,
           discountMinor,
@@ -421,6 +442,9 @@ export async function POST(request: Request) {
       if (isDuplicateKeyError(error)) {
         const existingSale = await sales.findOne({ _id: idempotencyKey });
         if (existingSale?.requestHash === requestHash) {
+          if (authSession.role === "salesperson" && existingSale.createdByUserId !== authSession.userId) {
+            throw new CheckoutError("This checkout reference belongs to another user", 403);
+          }
           const inventory = await db.collection<ProductDocument>("products").find({ id: { $in: existingSale.items.map((item) => item.productId) } }).toArray();
           return NextResponse.json({ ...publicSale(existingSale), inventory }, { status: 200 });
         }

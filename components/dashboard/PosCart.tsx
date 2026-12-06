@@ -7,6 +7,12 @@ import type { PendingOrder, Product, Sale } from './types'
 import { money } from './utils'
 import { listQueuedOperations, readLocalCollection, saveOfflineSaleAndOperation, savePendingOrderAndOperation, shouldAttemptServerRequest, shouldQueueAfterServerFailure, writeLocalRecord } from '@/lib/offline-queue'
 
+type PosUser = {
+  email: string
+  role: "admin" | "manager" | "salesperson"
+  userId?: string
+}
+
 type CartLine = { product: Product; quantity: number;  unitPriceMinor: number }
 type PendingCheckout = {
   idempotencyKey: string
@@ -149,6 +155,7 @@ function salesRange(preset: SalesPreset, customFrom: string, customTo: string): 
 export function PosCart({
   active,
   products,
+  user,
   productsLoading,
   productsError,
   currency,
@@ -162,6 +169,7 @@ export function PosCart({
 }: {
   active: boolean
   products: Product[]
+  user: PosUser | null
   productsLoading: boolean
   productsError: string
   currency: string
@@ -173,6 +181,7 @@ export function PosCart({
   onOrderCreated: (order: PendingOrder) => void
   onRegisterPrint: (print: (sale: Sale) => Promise<void>) => void
 }) {
+  const isSalesperson = user?.role === "salesperson"
   const [cart, setCart] = useState<CartLine[]>([])
   const cartRef = useRef<CartLine[]>([])
   const [quantityDrafts, setQuantityDrafts] = useState<Record<number, string>>({})
@@ -292,7 +301,7 @@ const [unitsQuery, setUnitsQuery] = useState('')
   const totalMinor = Math.max(0, subtotalMinor - discountMinor)
   const cashMinor = cashTendered.trim() === '' ? 0 : Math.round((Number(cashTendered) || 0) * 100)
   const transferMinor = transferTendered.trim() === '' ? 0 : Math.round((Number(transferTendered) || 0) * 100)
-  const receivedMinor = cashMinor + transferMinor
+  const receivedMinor = cashMinor + transferMinor || (cashSelected !== transferSelected ? totalMinor : 0)
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0)
   const pending = pendingCheckout !== null
   const cartLocked = pending || checkoutLoading
@@ -784,8 +793,8 @@ if (cursor) params.set('cursor', cursor)
         checkoutLock.current = false
         return
       }
-      const cashAmount = cashTendered.trim() === '' ? 0 : Number(cashTendered)
-      const transferAmount = transferTendered.trim() === '' ? 0 : Number(transferTendered)
+      const enteredCashAmount = cashTendered.trim() === '' ? 0 : Number(cashTendered)
+      const enteredTransferAmount = transferTendered.trim() === '' ? 0 : Number(transferTendered)
       if (!cashSelected && !transferSelected) {
         setMessage('Select Cash, Transfer, or both payment methods.')
         setPaymentSelectionError(true)
@@ -800,12 +809,16 @@ if (cursor) params.set('cursor', cursor)
         checkoutLock.current = false
         return
       }
-      if ([cashAmount, transferAmount].some((amount) => !Number.isFinite(amount) || amount < 0 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) ||
-        (cashSelected ? cashAmount <= 0 : cashAmount !== 0) || (transferSelected ? transferAmount <= 0 : transferAmount !== 0)) {
-        setMessage('Payment methods and received amounts must match. Enter a positive amount for every selected method.')
+      const singleMethod = cashSelected !== transferSelected
+      if ([enteredCashAmount, enteredTransferAmount].some((amount) => !Number.isFinite(amount) || amount < 0 || Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) ||
+        (!cashSelected && enteredCashAmount !== 0) || (!transferSelected && enteredTransferAmount !== 0) ||
+        (!singleMethod && ((cashSelected && enteredCashAmount <= 0) || (transferSelected && enteredTransferAmount <= 0)))) {
+        setMessage('Enter valid received amounts for the selected payment methods.')
         checkoutLock.current = false
         return
       }
+      const cashAmount = singleMethod && cashSelected && enteredCashAmount === 0 ? totalMinor / 100 : enteredCashAmount
+      const transferAmount = singleMethod && transferSelected && enteredTransferAmount === 0 ? totalMinor / 100 : enteredTransferAmount
       const totalReceived = cashAmount + transferAmount
       if (Math.round(totalReceived * 100) < totalMinor) {
         setMessage('The total received is less than the amount due.')
@@ -1341,9 +1354,9 @@ const payload = {
             <div className="pos-side-grand"><span>Final payable</span><strong>{moneyMinor(totalMinor, currency)}</strong></div>
             <div ref={paymentMethodsRef} className={`pos-payment-methods${paymentSelectionError ? ' needs-selection' : ''}`} tabIndex={-1} aria-label="Payment methods"><b>Payment methods</b><label><input type="checkbox" checked={cashSelected} disabled={cartLocked} onChange={(event) => { setCashSelected(event.target.checked); setPaymentSelectionError(false) }} /> Cash</label><label><input type="checkbox" checked={transferSelected} disabled={cartLocked} onChange={(event) => { setTransferSelected(event.target.checked); setPaymentSelectionError(false) }} /> Transfer</label>{paymentSelectionError && <small role="alert">Select at least one payment method.</small>}</div>
             <label className="pos-cash-label" htmlFor="pos-cash-tendered">Cash received</label>
-            <div className="pos-cash-input"><span>{currency}</span><input id="pos-cash-tendered" type="number" min="0" step="0.01" value={cashTendered} disabled={cartLocked || !cashSelected} onChange={(event) => setCashTendered(event.target.value)} placeholder="0.00" /></div>
+            <div className="pos-cash-input"><span>{currency}</span><input id="pos-cash-tendered" type="number" min="0" step="0.01" value={cashTendered} disabled={cartLocked || !cashSelected} onChange={(event) => setCashTendered(event.target.value)} placeholder={cashSelected && !transferSelected ? (totalMinor / 100).toFixed(2) : '0.00'} /></div>
             <label className="pos-cash-label" htmlFor="pos-transfer-tendered">Transfer received</label>
-            <div className="pos-cash-input"><span>{currency}</span><input id="pos-transfer-tendered" type="number" min="0" step="0.01" value={transferTendered} disabled={cartLocked || !transferSelected} onChange={(event) => setTransferTendered(event.target.value)} placeholder="0.00" /></div>
+            <div className="pos-cash-input"><span>{currency}</span><input id="pos-transfer-tendered" type="number" min="0" step="0.01" value={transferTendered} disabled={cartLocked || !transferSelected} onChange={(event) => setTransferTendered(event.target.value)} placeholder={transferSelected && !cashSelected ? (totalMinor / 100).toFixed(2) : '0.00'} /></div>
             <div className="pos-side-total"><span>Total received</span><b>{moneyMinor(receivedMinor, currency)}</b></div>
             {receivedMinor >= totalMinor ? <div className="pos-change-row"><span>Change</span><b>{moneyMinor(Math.max(0, roundedTenderMinor - totalMinor), currency)}</b></div> : <div className="pos-change-row"><span>Outstanding</span><b>{moneyMinor(Math.max(0, totalMinor - receivedMinor), currency)}</b></div>}
             <p>Receipts print automatically to the connected Bluetooth ESC/POS printer after checkout. You can reprint any saved receipt below.</p>

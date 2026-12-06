@@ -2,6 +2,7 @@ import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { ensureCollections, InventoryError, isTransactionUnavailable, withInventoryTransaction } from "@/lib/inventory";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
@@ -14,6 +15,12 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can edit receipts" }, { status: 403 });
+    }
+
     const { id } = await params;
     const receiptId = Number(id);
 
@@ -128,6 +135,12 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin"])) {
+      return NextResponse.json({ message: "Only admins can delete receipts" }, { status: 403 });
+    }
+
     const { id } = await params;
     const receiptId = Number(id);
 

@@ -1,3 +1,4 @@
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from 'node:crypto'
 import clientPromise from '@/lib/mongodb'
@@ -35,8 +36,16 @@ class CompanyReturnRequestError extends Error {
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const client = await clientPromise()
     const db = client.db(DB)
     const rows = await db.collection<CompanyReturnRecord>('companyReturns').find({}).sort({ createdAt: -1 }).limit(500).toArray()
@@ -49,6 +58,14 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const body = await request.json()
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new CompanyReturnRequestError('Company return payload is required', 400)

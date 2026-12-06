@@ -5,6 +5,7 @@ import { normalizeDebtRequest } from "@/lib/debt";
 import { applyStockDelta, ensureCollections, InventoryError, InventoryProduct, isTransactionUnavailable, MOVEMENT_COLLECTION, recordStockMovement, readLowStockThreshold, withInventoryTransaction } from "@/lib/inventory";
 import type { ClientSession } from "mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "debts";
@@ -17,8 +18,14 @@ function publicDebt<T extends Record<string, unknown>>(debt: T) {
 }
 
 // GET all debts
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to view debts" }, { status: 403 });
+    }
+
     const client = await clientPromise();
     const db = client.db(DB_NAME);
 
@@ -42,6 +49,12 @@ export async function GET() {
 // POST a new debt
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to create debts" }, { status: 403 });
+    }
+
     let body: unknown;
     try {
       body = await request.json();

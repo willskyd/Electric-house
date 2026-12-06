@@ -2,6 +2,7 @@ import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "debts";
@@ -20,6 +21,12 @@ function publicDebt(value: Record<string, any>) {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to update debts" }, { status: 403 });
+    }
+
     const { id } = await params;
     const selector = debtSelector(id);
     if (!selector) return NextResponse.json({ message: "Invalid debt ID" }, { status: 400 });
@@ -38,6 +45,20 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     for (const field of ["customer", "invoice", "receiptNumber", "items", "amount", "payments", "due", "createdAt", "paidAt"]) {
       if (input[field] !== undefined) updates[field] = input[field];
     }
+    if (authSession.role === "salesperson") {
+      const paymentFields = ["payments", "paidAt"];
+      const restrictedChanges = Object.keys(updates).filter((field) => {
+        if (paymentFields.includes(field)) return false;
+        return JSON.stringify(updates[field]) !== JSON.stringify(existing[field]);
+      });
+      if (restrictedChanges.length > 0) {
+        return NextResponse.json({ message: "Salespeople can only record debt payments, not change debt details" }, { status: 403 });
+      }
+      if (!("payments" in updates)) {
+        return NextResponse.json({ message: "A payment update is required" }, { status: 400 });
+      }
+    }
+
     const requestHash = createHash("sha256").update(JSON.stringify(updates)).digest("hex");
     const priorOperation = (existing.appliedOperations ?? []).find((operation: any) => operation.id === input.operationId);
     if (priorOperation) {
@@ -78,6 +99,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin"])) {
+      return NextResponse.json({ message: "Only an admin can delete debts" }, { status: 403 });
+    }
+
     const { id } = await params;
     const selector = debtSelector(id);
     if (!selector) return NextResponse.json({ message: "Invalid debt ID" }, { status: 400 });

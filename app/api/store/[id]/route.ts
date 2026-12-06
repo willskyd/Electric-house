@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import clientPromise from "@/lib/mongodb";
 import { applyStockDelta, ensureCollections, InventoryError, INVENTORY_DB, InventoryProduct, isTransactionUnavailable, parseDate, recordStockMovement, readLowStockThreshold, StringIdDocument, withInventoryTransaction } from "@/lib/inventory";
 
@@ -14,6 +15,11 @@ function publicReceipt(value: Receipt) {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can edit Store receipts" }, { status: 403 });
+    }
     const { id } = await params;
     const body: unknown = await request.json().catch(() => null);
     if (typeof body !== "object" || body === null) throw new InventoryError("Receipt update details are invalid");

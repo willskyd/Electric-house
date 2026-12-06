@@ -2,12 +2,19 @@ import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import type { Document } from "mongodb";
 import clientPromise from "@/lib/mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const SALES_COLLECTION = "sales";
 
 export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Access denied" }, { status: 403 });
+    }
+
     const url = new URL(request.url);
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
@@ -42,6 +49,10 @@ export async function GET(request: Request) {
         $lt: toDate,
       },
     };
+
+    if (authSession.role === "salesperson") {
+      match.createdByUserId = authSession.userId;
+    }
 
     const client = await clientPromise();
 

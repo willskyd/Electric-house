@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import clientPromise from "@/lib/mongodb";
 import { applyStockDelta, ensureCollections, InventoryError, INVENTORY_DB, InventoryProduct, isTransactionUnavailable, MOVEMENT_COLLECTION, recordStockMovement, readLowStockThreshold, StringIdDocument, withInventoryTransaction } from "@/lib/inventory";
 import { aggregateTransferLines, parseTransferInput } from "@/lib/transfer-input";
@@ -16,8 +17,13 @@ function duplicateKey(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can view transfers" }, { status: 403 });
+    }
     const client = await clientPromise();
     const records = await client.db(INVENTORY_DB).collection<Transfer>(COLLECTION)
       .find({}, { projection: { requestHash: 0 } }).sort({ transferDate: -1, createdAt: -1 }).toArray();
@@ -29,6 +35,12 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const authSession = await resolveRequestSession(request);
+  if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+  if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+    return NextResponse.json({ message: "Only admins and managers can create transfers" }, { status: 403 });
+  }
+
   let input: ReturnType<typeof parseTransferInput>;
   try { input = parseTransferInput(await request.json()); }
   catch (error) {

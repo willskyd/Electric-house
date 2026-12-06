@@ -1,5 +1,6 @@
 
 import type { Section } from './types'
+import { canAccessSection, type AppRole } from './permissions'
 import { BiStar } from 'react-icons/bi'
 import { GiMoneyStack, GiShoppingCart } from 'react-icons/gi'
 import { FaSackDollar } from 'react-icons/fa6'
@@ -7,9 +8,11 @@ import { Boxes, ClipboardList } from 'lucide-react'
 
 export function MobileNav({
   section,
+  user,
   go,
 }: {
   section: Section
+  user: { email: string; role: AppRole } | null
   go: (s: Section) => void
 }) {
   const items = [
@@ -37,11 +40,13 @@ export function MobileNav({
     { label: 'Reserve', section: 'New Stocks', icon: ClipboardList },
   ]
 
+  const visibleItems = items.filter((item) => canAccessSection(user?.role, item.section as Section))
+
   return (
     <nav className="fixed bottom-0 left-0  right-0 z-40 border-t border-slate-200 bg-white/95 px-3 pb-3 pt-2 shadow-[0_-10px_30px_rgba(15,23,42,0.08)] backdrop-blur-md 
     md:hidden dark:border-slate-700 dark:bg-[#163d25]/95">
-      <div className="mx-auto grid max-w-2xl grid-cols-6 items-end gap-1">
-        {items.map((item) => {
+      <div className={`mx-auto grid max-w-2xl ${visibleItems.length === 4 ? 'grid-cols-4' : 'grid-cols-6'} items-end gap-1`}>
+        {visibleItems.map((item) => {
           const active = section === item.section
           const Icon = item.icon
           const isOverview = item.section === 'Overview'

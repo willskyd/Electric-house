@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { isValidBarcode, normalizeBarcode } from "@/lib/barcode";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "products";
@@ -13,8 +14,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // GET all products
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to view products" }, { status: 403 });
+    }
+
     const client = await clientPromise();
     const db = client.db(DB_NAME);
 
@@ -38,6 +45,12 @@ export async function GET() {
 // POST a new product
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager"])) {
+      return NextResponse.json({ message: "You do not have permission to create products" }, { status: 403 });
+    }
+
     let body: unknown;
     try {
       body = await request.json();

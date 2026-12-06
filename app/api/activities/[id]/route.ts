@@ -2,6 +2,7 @@ import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "activities";
@@ -11,6 +12,12 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to update activities" }, { status: 403 });
+    }
+
     const { id } = await params;
     const activityId = Number(id);
 
@@ -36,6 +43,9 @@ export async function PATCH(
     const collection = db.collection<any>(COLLECTION);
     const current = await collection.findOne({ id: activityId });
     if (!current) return NextResponse.json({ message: "Activity not found" }, { status: 404 });
+    if (authSession.source === "staff" && current.createdByUserId !== authSession.userId) {
+      return NextResponse.json({ message: "You do not have permission to update this activity" }, { status: 403 });
+    }
     const prior = (current.appliedOperations ?? []).find((operation: { id: string }) => operation.id === body.operationId);
     if (prior) {
       if (prior.hash !== hash) return NextResponse.json({ message: "Operation ID was used for different activity changes" }, { status: 409 });

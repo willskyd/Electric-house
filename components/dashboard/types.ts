@@ -105,6 +105,7 @@ export type Debt = {
   stockAdjusted?: boolean
   paidAt?: string
   revision?: number
+  syncStatus?: 'Pending Sync' | 'Synced' | 'Sync Failed'
 }
 
 export type Activity = {

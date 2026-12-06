@@ -1,3 +1,4 @@
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from 'node:crypto'
 import clientPromise from '@/lib/mongodb'
@@ -9,8 +10,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 type ReturnLine = { productId: number; name: string; quantity: number; condition: 'sellable' | 'damaged' | 'quarantined'; unitPriceMinor: number }
 class ReturnRequestError extends Error { constructor(message: string, readonly status: number) { super(message) } }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const client = await clientPromise()
     const rows = await client.db(DB).collection<{ _id: string; [key: string]: any }>('returns').find({}).sort({ createdAt: -1 }).limit(500).toArray()
     return NextResponse.json(rows.map(({ _id, requestHash, ...row }) => row))
@@ -22,6 +31,14 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const body = await request.json()
     if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.operationId !== 'string' || !UUID.test(body.operationId)) throw new ReturnRequestError('A valid operation ID is required', 400)
     if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > 300 || !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 100) throw new ReturnRequestError('Return reason and items are required', 400)

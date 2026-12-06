@@ -2,9 +2,15 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { INVENTORY_DB, InventoryError } from "@/lib/inventory";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager"])) {
+      return NextResponse.json({ message: "Only admins and managers can rename branches" }, { status: 403 });
+    }
     const { id } = await params;
     const body: unknown = await request.json().catch(() => null);
     if (typeof body !== "object" || body === null || !("name" in body)) throw new InventoryError("Branch name is required");

@@ -1,3 +1,4 @@
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from 'node:crypto'
 import clientPromise from '@/lib/mongodb'
@@ -31,6 +32,14 @@ function publicRecord(record: Record<string, any>) {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const { id } = await params
     if (!UUID.test(id)) throw new ReplacementRequestError('Invalid company return ID', 400)
 

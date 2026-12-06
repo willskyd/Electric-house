@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import clientPromise from "@/lib/mongodb";
 import { isValidBarcode, normalizeBarcode } from "@/lib/barcode";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { ensureCollections, InventoryError, INVENTORY_DB, isTransactionUnavailable, withInventoryTransaction } from "@/lib/inventory";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
@@ -18,6 +19,12 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager"])) {
+      return NextResponse.json({ message: "You do not have permission to edit products" }, { status: 403 });
+    }
+
     const { id } = await params;
     const productId = Number(id);
 
@@ -206,6 +213,12 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin"])) {
+      return NextResponse.json({ message: "Only an admin can delete products" }, { status: 403 });
+    }
+
     const { id } = await params;
     const productId = Number(id);
 

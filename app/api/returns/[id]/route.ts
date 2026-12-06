@@ -1,3 +1,4 @@
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import { DB_NAME as ELECTRIC_HOUSE_DB } from "@/lib/database";
 import { createHash } from 'node:crypto'
 import clientPromise from '@/lib/mongodb'
@@ -11,6 +12,14 @@ class ReturnConflict extends Error {}
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) {
+      return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    }
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to access returns" }, { status: 403 });
+    }
+
     const { id } = await params
     const body = await request.json()
     if (!UUID.test(id) || !body || typeof body !== 'object' || typeof body.operationId !== 'string' || !UUID.test(body.operationId)) return NextResponse.json({ message: 'Invalid return update' }, { status: 400 })

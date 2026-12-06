@@ -34,13 +34,13 @@ export function LoginScreen({
     <div className="login-screen">
       <div className="login-card">
         <div className="brand-mark"><Store /></div>
-        <div className="eyebrow">Electric house Admin</div>
+        <div className="eyebrow">Electric house</div>
         <h1>{checking ? 'Checking your session' : 'Welcome back'}</h1>
         <p>{checking ? 'Verifying your sign-in…' : 'Sign in to manage your stock and customer accounts.'}</p>
         {!checking && <form onSubmit={submit}>
           {verificationMessage && <p className="login-error" role="status">{verificationMessage}</p>}
           <label>
-            Admin email or username
+            Email or username
             <input
               type="text"
               name="identifier"

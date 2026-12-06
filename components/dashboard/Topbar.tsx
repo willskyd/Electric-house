@@ -5,6 +5,7 @@ import type { Activity, Section } from './types'
 export function Topbar({
   section,
   dark,
+  user,
   notifications,
   menuOpen,
   activities,
@@ -19,6 +20,7 @@ export function Topbar({
 }: {
   section: Section
   dark: boolean
+  user: { email: string; role: 'admin' | 'manager' | 'salesperson' } | null
   notifications: boolean
   menuOpen: boolean
   activities: Activity[]
@@ -34,6 +36,11 @@ export function Topbar({
   const unreadCount = activities.filter((item) => !item.read).length
   const latestActivities = activities.slice(0, 6)
   const adminPhone = (process.env.NEXT_PUBLIC_ADMIN_PHONE ?? '').replace(/[^\d+]/g, '')
+  const roleLabel =
+    user?.role === 'admin' ? 'Administrator'
+    : user?.role === 'manager' ? 'Manager'
+    : user?.role === 'salesperson' ? 'Salesperson'
+    : 'Signed out'
 
   return (
     <header className="relative z-50 h-16 border-b border-slate-200 bg-white/90 backdrop-blur-sm md:h-[72px]  dark:border-slate-700  dark:bg-[#163d25]/90">
@@ -54,6 +61,17 @@ export function Topbar({
         </div>
 
         <div className="ml-auto flex items-center gap-2">
+          {user && (
+            <div className="hidden min-w-0 items-center gap-2 md:flex">
+              <span className="max-w-40 truncate text-xs font-medium text-slate-600 dark:text-slate-200">
+                {user.email}
+              </span>
+              <span className="rounded-full bg-[var(--soft)] px-3 py-1 text-xs font-semibold text-[var(--green)]">
+                {roleLabel}
+              </span>
+            </div>
+          )}
+
           <button className="grid h-9 w-9 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={onToggleTheme} aria-label="Toggle theme">
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -132,10 +150,16 @@ export function Topbar({
       {menuOpen && (
         <div className="absolute right-0 top-16 z-50 w-[280px] rounded-br-none rounded-t-none rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl md:hidden dark:border-slate-700 dark:bg-[#163d25]">
           <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-100 px-3 py-2 dark:bg-green-800">
-            <div className="grid h-9 w-9 place-items-center rounded-full bg-slate-200 text-xs font-bold text-slate-200 dark:bg-green-700 dark:text-slate-100">AM</div>
-            <div>
-              <b className="block text-sm text-slate-900 dark:text-slate-50">Alex Morgan</b>
-              <small className="text-xs text-slate-500">Administrator</small>
+            <div className="grid h-9 w-9 place-items-center rounded-full bg-slate-200 text-xs font-bold text-slate-700 dark:bg-green-700 dark:text-slate-100">
+              {(user?.email ?? 'U').slice(0, 2).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <b className="block truncate text-sm text-slate-900 dark:text-slate-50">
+                {user?.email ?? 'Account'}
+              </b>
+              <small className="mt-1 inline-flex rounded-full bg-[var(--soft)] px-2.5 py-1 text-xs font-semibold text-[var(--green)]">
+                {roleLabel}
+              </small>
             </div>
           </div>
 
@@ -165,10 +189,10 @@ export function Topbar({
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-xs font-semibold text-slate-700 dark:bg-green-700 dark:text-slate-100">⚙</span>
               Settings
             </button>
-            <button type="button" className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={() => { onToggleMenu(); onOpenSection('Team members'); }}>
+            {user?.role === "admin" && <button type="button" className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={() => { onToggleMenu(); onOpenSection('Team members'); }}>
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-xs font-semibold text-slate-700 dark:bg-green-700 dark:text-slate-100">👥</span>
-              Team members
-            </button>
+              User Management
+            </button>}
             {adminPhone
               ? <a href={`tel:${adminPhone}`} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800">
                   <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-xs font-semibold text-slate-700 dark:bg-green-700 dark:text-slate-100">☎</span>

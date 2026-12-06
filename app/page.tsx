@@ -50,10 +50,12 @@ import { PosCart } from '../components/dashboard/PosCart'
 import { ReturnsSection } from '../components/dashboard/sections/ReturnsSection'
 import { PendingOrdersSection } from '../components/dashboard/sections/PendingOrdersSection'
 import { SyncCenter } from '../components/dashboard/sections/SyncCenter'
+import { UserManagementSection } from '../components/dashboard/sections/UserManagementSection'
 import { SearchableProductSelect } from '../components/dashboard/SearchableProductSelect'
+import { canAccessSection } from '../components/dashboard/permissions'
 import type { Activity, Debt, PendingOrder, Product, Payment, Receipt, Sale, Section } from '../components/dashboard/types'
 import { money, now, Stat, daysAgo } from '../components/dashboard/utils'
-import { cacheServerCollection, reconcileServerCollection, deleteLocalRecord, listQueuedOperations, readLocalCollection, saveLocalDeletionAndOperation, saveLocalRecordAndOperation, shouldAttemptServerRequest, shouldQueueAfterServerFailure, writeLocalRecord } from '../lib/offline-queue'
+import { cacheServerCollection, reconcileServerCollection, deleteLocalRecord, listQueuedOperations, readLocalCollection, saveLocalDeletionAndOperation, saveLocalRecordAndOperation, saveOfflineDebtAndOperation, shouldAttemptServerRequest, shouldQueueAfterServerFailure, writeLocalRecord } from '../lib/offline-queue'
 
 function isProductList(value: unknown): value is Product[] {
   return Array.isArray(value) && value.every((item: unknown) =>
@@ -149,6 +151,18 @@ function filterKnownDemoRows<T>(collection: string, rows: T[]): T[] {
   })
 }
 
+type AuthenticatedUser = {
+  email: string
+  role: 'admin' | 'manager' | 'salesperson'
+  userId?: string
+}
+
+function getActivityOwnerKey(user: AuthenticatedUser | null): string | null {
+  if (!user) return null
+  if (user.role === 'admin') return `admin:${user.email.trim().toLowerCase()}`
+  return user.userId ? `staff:${user.userId}` : null
+}
+
 export default function Page() {
   const [section, setSection] = useState<Section>('Overview')
   const [products, setProducts] = useState<Product[]>([])
@@ -191,6 +205,9 @@ export default function Page() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [notifications, setNotifications] = useState(false)
   const [signedIn, setSignedIn] = useState(false)
+  const [authenticatedUser, setAuthenticatedUser] = useState<AuthenticatedUser | null>(null)
+  const activityOwnerKey = getActivityOwnerKey(authenticatedUser)
+  const activityCollection = activityOwnerKey ? `activities:${activityOwnerKey}` : null
   const [authChecking, setAuthChecking] = useState(true)
   const [authError, setAuthError] = useState('')
   const [activities, setActivities] = useState<Activity[]>([])
@@ -203,8 +220,32 @@ export default function Page() {
     fetch('/api/auth/session', { cache: 'no-store' })
       .then(async (response) => {
         const result: unknown = await response.json().catch(() => null)
-        if (response.ok && typeof result === 'object' && result !== null && 'authenticated' in result && typeof result.authenticated === 'boolean') {
-          if (!cancelled) setSignedIn(result.authenticated)
+        if (
+          response.ok &&
+          typeof result === 'object' &&
+          result !== null &&
+          'authenticated' in result &&
+          typeof result.authenticated === 'boolean'
+        ) {
+          const data = result as Record<string, unknown>
+          const validRole =
+            data.role === 'admin' ||
+            data.role === 'manager' ||
+            data.role === 'salesperson'
+
+          if (data.authenticated && validRole && typeof data.email === 'string') {
+            if (!cancelled) {
+              setAuthenticatedUser({
+                email: data.email,
+                role: data.role as AuthenticatedUser['role'],
+                ...(typeof data.userId === 'string' ? { userId: data.userId } : {}),
+              })
+              setSignedIn(true)
+            }
+          } else if (!cancelled) {
+            setAuthenticatedUser(null)
+            setSignedIn(false)
+          }
         } else if (!cancelled) {
           setAuthError('Could not verify your existing session. Please sign in again.')
           setSignedIn(false)
@@ -248,12 +289,13 @@ export default function Page() {
 
   useEffect(() => {
     if (!hydrated || !hasLoadedState.current) return
-    localStorage.setItem('electric-house-state', 
-      JSON.stringify({ products, debts, activities }))
-  }, [hydrated, products, debts, activities])
+    localStorage.setItem('electric-house-state',
+      JSON.stringify({ products, debts }))
+  }, [hydrated, products, debts])
 
  useEffect(() => {
-  if (authChecking || !signedIn) return
+  if (authChecking || !signedIn || !authenticatedUser || !activityCollection || !activityOwnerKey) return
+  const currentActivityCollection = activityCollection
   let cancelled = false
 
   async function hydrateLocalData() {
@@ -262,7 +304,7 @@ export default function Page() {
         readLocalCollection<Product>('products'),
         readLocalCollection<Debt>('debts'),
         readLocalCollection<Receipt>('receipts'),
-        readLocalCollection<Activity>('activities'),
+        readLocalCollection<Activity>(currentActivityCollection),
         readLocalCollection<{ id: string; settings: typeof settings; revision?: number }>('settings'),
         readLocalCollection<PendingOrder>('pendingOrders'),
       ])
@@ -273,18 +315,18 @@ export default function Page() {
       const cleanCachedActivities = filterKnownDemoRows('activities', cachedActivities)
       const legacyProducts = cleanCachedProducts.length ? cleanCachedProducts : filterKnownDemoRows('products', Array.isArray(saved?.products) ? saved.products as Product[] : [])
       const legacyDebts = cleanCachedDebts.length ? cleanCachedDebts : filterKnownDemoRows('debts', Array.isArray(saved?.debts) ? saved.debts as Debt[] : [])
-      const legacyActivities = cleanCachedActivities.length ? cleanCachedActivities : filterKnownDemoRows('activities', Array.isArray(saved?.activities) ? saved.activities as Activity[] : [])
+      const accountActivities = cleanCachedActivities
       const visibleReceipts = filterKnownDemoRows('receipts', cachedReceipts)
       if (!cachedProducts.length && legacyProducts.length) await cacheServerCollection('products', legacyProducts as Array<Product & Record<string, unknown>>)
       if (!cachedDebts.length && legacyDebts.length) await cacheServerCollection('debts', legacyDebts as Array<Debt & Record<string, unknown>>)
-      if (!cachedActivities.length && legacyActivities.length) await cacheServerCollection('activities', legacyActivities as Array<Activity & Record<string, unknown>>)
+      if (!cachedActivities.length && accountActivities.length) await cacheServerCollection(currentActivityCollection, accountActivities as Array<Activity & Record<string, unknown>>)
       if (cancelled) return
       if (!navigator.onLine) {
-        setProducts(legacyProducts); setDebts(legacyDebts); setReceipts(visibleReceipts); setActivities(legacyActivities)
+        setProducts(legacyProducts); setDebts(legacyDebts); setReceipts(visibleReceipts); setActivities(accountActivities)
         setPendingOrders(cachedPendingOrders)
       }
       if (cachedSettings[0]?.settings) { settingsRevision.current = cachedSettings[0].revision ?? 0; setSettings((current) => ({ ...current, ...cachedSettings[0].settings })) }
-      if (!navigator.onLine && legacyActivities.length) setSelectedInbox(legacyActivities[0])
+      if (!navigator.onLine && accountActivities.length) setSelectedInbox(accountActivities[0])
     } catch (error) {
       console.error('Could not hydrate local dashboard data:', error)
       if (!cancelled) setDashboardErrors((items) => [...items, 'Local cache is unavailable; changes cannot be stored offline in this browser.'])
@@ -323,7 +365,7 @@ export default function Page() {
       loadCollection('/api/products', 'products', (rows) => { setProducts(rows); setProductsError('') }, isProductList as (value: unknown) => value is Array<Product & Record<string, unknown>>),
       loadCollection('/api/debts', 'debts', setDebts, Array.isArray),
       loadCollection('/api/receipts', 'receipts', setReceipts, Array.isArray),
-      loadCollection('/api/activities', 'activities', (rows) => { setActivities(rows); if (rows.length) setSelectedInbox((current) => current ?? rows[0]) }, Array.isArray),
+      loadCollection('/api/activities', currentActivityCollection, (rows) => { setActivities(rows); if (rows.length) setSelectedInbox((current) => current ?? rows[0]) }, Array.isArray),
       loadCollection('/api/pending-orders', 'pendingOrders', setPendingOrders, Array.isArray),
       (async () => {
         try {
@@ -346,10 +388,38 @@ export default function Page() {
     }
   }
 
+  let activityRefreshTimer: number | null = null
+  let activityRefreshInFlight = false
+
+  const refreshAdminActivities = async () => {
+    if (cancelled || !navigator.onLine || activityRefreshInFlight) return
+
+    activityRefreshInFlight = true
+    try {
+      const response = await fetch('/api/activities', { cache: 'no-store' })
+      if (!response.ok) throw new Error(`Activities returned HTTP ${response.status}`)
+
+      const records: unknown = await response.json()
+      if (!Array.isArray(records)) throw new Error('Activities response is invalid')
+
+      await reconcileServerCollection(currentActivityCollection, records as Activity[])
+      const merged = filterKnownDemoRows(
+        'activities',
+        await readLocalCollection<Activity>(currentActivityCollection),
+      )
+
+      if (!cancelled) setActivities(merged)
+    } catch (error) {
+      console.warn('Activity notification refresh failed; retaining local records:', error)
+    } finally {
+      activityRefreshInFlight = false
+    }
+  }
+
   const onOnline = () => { void loadOtherDashboardData() }
   const onOffline = () => setConnectionState('offline')
   const onLocalChange = () => {
-    void Promise.all([readLocalCollection<Product>('products'), readLocalCollection<Debt>('debts'), readLocalCollection<Receipt>('receipts'), readLocalCollection<Activity>('activities'), readLocalCollection<{ id: string; settings: typeof settings; revision?: number }>('settings'), readLocalCollection<PendingOrder>('pendingOrders')]).then(([localProducts, localDebts, localReceipts, localActivities, localSettings, localPendingOrders]) => {
+    void Promise.all([readLocalCollection<Product>('products'), readLocalCollection<Debt>('debts'), readLocalCollection<Receipt>('receipts'), readLocalCollection<Activity>(currentActivityCollection), readLocalCollection<{ id: string; settings: typeof settings; revision?: number }>('settings'), readLocalCollection<PendingOrder>('pendingOrders')]).then(([localProducts, localDebts, localReceipts, localActivities, localSettings, localPendingOrders]) => {
       if (cancelled) return
     setProducts(filterKnownDemoRows('products', localProducts)); setDebts(filterKnownDemoRows('debts', localDebts)); setReceipts(filterKnownDemoRows('receipts', localReceipts)); setActivities(filterKnownDemoRows('activities', localActivities))
       setPendingOrders(localPendingOrders)
@@ -358,9 +428,24 @@ export default function Page() {
   }
   window.addEventListener('online', onOnline); window.addEventListener('offline', onOffline)
   window.addEventListener('electric-house-queue-changed', onLocalChange)
-  void hydrateLocalData().then(() => { if (!cancelled) return loadOtherDashboardData() })
-  return () => { cancelled = true; window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); window.removeEventListener('electric-house-queue-changed', onLocalChange) }
-}, [authChecking, signedIn])
+  void hydrateLocalData().then(async () => {
+    if (cancelled) return
+    await loadOtherDashboardData()
+
+    if (!cancelled && authenticatedUser.role === 'admin') {
+      activityRefreshTimer = window.setInterval(() => {
+        void refreshAdminActivities()
+      }, 15000)
+    }
+  })
+  return () => {
+    cancelled = true
+    if (activityRefreshTimer !== null) window.clearInterval(activityRefreshTimer)
+    window.removeEventListener('online', onOnline)
+    window.removeEventListener('offline', onOffline)
+    window.removeEventListener('electric-house-queue-changed', onLocalChange)
+  }
+}, [authChecking, signedIn, authenticatedUser, activityCollection, activityOwnerKey])
 
 useEffect(() => {
   if (authChecking || !signedIn || section !== 'Overview') return
@@ -379,13 +464,16 @@ useEffect(() => {
     .then(async (response) => {
       const result: unknown = await response.json().catch(() => null)
       if (!response.ok || typeof result !== 'object' || result === null || !('summary' in result) || typeof result.summary !== 'object' || result.summary === null || !('totalMinor' in result.summary) || typeof result.summary.totalMinor !== 'number' || !Number.isSafeInteger(result.summary.totalMinor)) {
-        throw new Error('Today’s sales total is unavailable')
+        const message = typeof result === 'object' && result !== null && 'message' in result && typeof result.message === 'string'
+          ? result.message
+          : `HTTP ${response.status}`
+        console.warn('Could not refresh today’s sales total; retaining the cached value:', message)
+        return
       }
       if (!cancelled) setOverviewSalesMinor(result.summary.totalMinor)
     })
     .catch((error: unknown) => {
-      console.error('Failed to load today’s sales total:', error)
-      if (!cancelled) setOverviewSalesMinor(null)
+      console.warn('Could not refresh today’s sales total; retaining the cached value:', error)
     })
   return () => { cancelled = true }
 }, [authChecking, signedIn, section])
@@ -437,6 +525,11 @@ const notify = async (
 
   setToast(text)
 
+  if (!activityCollection || !activityOwnerKey) {
+    setToast('Your account session is still loading. Please try again.')
+    return
+  }
+
   const operationId = crypto.randomUUID()
   const activity: Activity = {
     id: Number.parseInt(operationId.replaceAll('-', '').slice(0, 12), 16),
@@ -444,9 +537,10 @@ const notify = async (
   }
   try {
     const queueActivity = async () => {
-      await saveLocalRecordAndOperation('activities', activity.id, activity, {
+      await saveLocalRecordAndOperation(activityCollection, activity.id, activity, {
         id: operationId, type: 'activity.create', label: text, target: '/api/activities', method: 'POST',
-        payload: { operationId, ...activity }, recordCollection: 'activities', recordId: activity.id,
+        payload: { operationId, ...activity }, recordCollection: activityCollection, recordId: activity.id,
+        ownerKey: activityOwnerKey,
       })
       setActivities((items) => [activity, ...items.filter((item) => item.id !== activity.id)])
       window.dispatchEvent(new Event('electric-house-queue-changed'))
@@ -464,7 +558,7 @@ const notify = async (
     const result = await response.json().catch(() => null)
     if (!response.ok) throw new Error(typeof result?.message === 'string' ? result.message : `Activity save failed (${response.status})`)
     const saved = result && typeof result === 'object' ? result as Activity : activity
-    await writeLocalRecord('activities', saved.id, saved, false)
+    await writeLocalRecord(activityCollection, saved.id, saved, false)
     setActivities((items) => [saved, ...items.filter((item) => item.id !== saved.id)])
   } catch (error) {
     console.error('Could not save activity locally:', error)
@@ -512,6 +606,7 @@ const notify = async (
   }
 
   const go = (s: Section) => {
+    if (!authenticatedUser || !canAccessSection(authenticatedUser.role, s)) return
     closeOverlays()
     setSection(s)
     setQuery('')
@@ -538,7 +633,9 @@ const notify = async (
   setSection('Inbox')
 
   try {
-    await persistRead(activity)
+    if (activityCollection && activityOwnerKey) {
+      await persistRead(activity, activityCollection, activityOwnerKey)
+    }
   } catch (error) {
     console.error('Failed to mark notification as read:', error)
   }
@@ -553,6 +650,9 @@ const notify = async (
           : 'Sign out failed')
       }
       setSignedIn(false)
+      setAuthenticatedUser(null)
+      setActivities([])
+      setSelectedInbox(null)
       setMenuOpen(false)
       setToast('Signed out successfully')
     } catch (error) {
@@ -584,6 +684,24 @@ const notify = async (
         ? result.message
         : 'Sign-in failed')
     }
+    if (
+      typeof result !== 'object' ||
+      result === null ||
+      !('email' in result) ||
+      typeof result.email !== 'string' ||
+      !('role' in result) ||
+      (result.role !== 'admin' && result.role !== 'manager' && result.role !== 'salesperson')
+    ) {
+      throw new Error('The server returned an invalid user session.')
+    }
+
+    setAuthenticatedUser({
+      email: result.email,
+      role: result.role,
+      ...('userId' in result && typeof result.userId === 'string'
+        ? { userId: result.userId }
+        : {}),
+    })
     setSignedIn(true)
     setToast('Welcome back')
   }} />
@@ -809,27 +927,52 @@ const formatCurrency = (amount: number) => {
       const createdAt = new Date().toISOString()
       const invoice = `DEBT-${Date.now().toString(36).toUpperCase()}-${idempotencyKey.slice(0, 6).toUpperCase()}`
       const payload = { idempotencyKey, customer, lines, invoice, due: '30 days', createdAt }
-      if (!shouldAttemptServerRequest()) throw new Error('Debt saving needs a server stock check. Reconnect before saving; your form is still open.')
-      let response: Response
-      try { response = await fetch('/api/debts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }) }
-      catch (error) { if (error instanceof TypeError) throw new Error('Debt could not reach the server for its stock check. Your form is still open.'); throw error }
-      if (!response.ok) {
+      const localItems = lines.map((line) => {
+        const product = products.find((candidate) => candidate.id === line.productId)
+        if (!product || !Number.isFinite(product.price) || product.price < 0) throw new Error(`Product ${line.productId} is missing a valid cached price.`)
+        return { name: product.name, productId: product.id, sku: product.sku || product.model || '', quantity: line.quantity, unitPrice: product.price, stockUnits: product.stock, price: Number((product.price * line.quantity).toFixed(2)) }
+      })
+      const localDebt: Debt & { syncStatus: string } = {
+        id: `offline-${idempotencyKey}`, customer, invoice, items: localItems,
+        amount: Number(localItems.reduce((sum, item) => sum + item.price, 0).toFixed(2)), payments: [], due: '30 days', createdAt, revision: 1, syncStatus: 'Pending Sync',
+      }
+      const queueDebt = async () => {
+        const stockUpdates = await saveOfflineDebtAndOperation(localDebt, {
+          id: idempotencyKey, type: 'debt.create', label: `Create debt ${invoice}`, target: '/api/debts', method: 'POST', payload,
+        }, lines, Number(settings.lowStockThreshold) || 0)
+        setProducts((current) => current.map((product) => stockUpdates.find((updated) => updated.id === product.id) as Product | undefined ?? product))
+      }
+      let savedDebt: Debt = localDebt
+      let queued = false
+      let response: Response | null = null
+      if (shouldAttemptServerRequest()) {
+        try { response = await fetch('/api/debts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }) }
+        catch (error) { if (!(error instanceof TypeError)) throw error }
+      }
+      if (response?.ok) {
+        const result = await response.json().catch(() => null)
+        if (!result || typeof result.id !== 'number') throw new Error('The server response did not include the saved debt record.')
+        savedDebt = { ...result, syncStatus: 'Synced' } as Debt
+        await writeLocalRecord('debts', savedDebt.id, savedDebt, false)
+      } else if (response && await shouldQueueAfterServerFailure(response)) {
+        await queueDebt(); queued = true
+      } else if (response) {
         const result = await response.json().catch(() => null)
         throw new Error(typeof result?.message === 'string' ? result.message : `Debt save failed (${response.status})`)
+      } else {
+        await queueDebt(); queued = true
       }
-      const result = await response.json().catch(() => null)
-      const savedDebt = result as Debt
-      await writeLocalRecord('debts', savedDebt.id, savedDebt, false)
       setDebts((current) => [savedDebt, ...current.filter((debt) => debt.id !== savedDebt.id)])
-      try { await refreshProducts() } catch (refreshError) { console.warn('Debt saved but inventory refresh failed:', refreshError); setToast('Debt saved, but inventory could not refresh. Reload before another stock operation.') }
+      if (!queued) try { await refreshProducts() } catch (refreshError) { console.warn('Debt saved but inventory refresh failed:', refreshError); setToast('Debt saved, but inventory could not refresh. Reload before another stock operation.') }
       setModal(null)
+      if (queued) window.dispatchEvent(new Event('electric-house-queue-changed'))
       notify(
         `Debt saved for ${savedDebt.customer}`,
         `Invoice: ${savedDebt.invoice}. Total: ${money(savedDebt.amount, settings.currency)}.`,
         true,
         { type: 'debt', amount: savedDebt.amount, currency: settings.currency, customer: savedDebt.customer, invoice: savedDebt.invoice, remaining: savedDebt.amount },
       )
-      setToast('Debt saved to MongoDB')
+      setToast(queued ? 'Debt saved offline · pending sync' : 'Debt saved to MongoDB')
     } catch (error) {
       console.error('Failed to save debt:', error)
       setToast(error instanceof Error ? error.message : 'Debt could not be saved')
@@ -933,12 +1076,13 @@ const formatCurrency = (amount: number) => {
 
   return (
     <div className={dark ? 'app-shell dark' : 'app-shell'}>
-      <Sidebar section={section} sidebar={sidebar} settings={settings} pendingCount={pendingCount} onGo={go} onClose={() => setSidebar(false)} onSignOut={signOut} />
+      <Sidebar section={section} user={authenticatedUser} sidebar={sidebar} settings={settings} pendingCount={pendingCount} onGo={go} onClose={() => setSidebar(false)} onSignOut={signOut} />
 
       <main className="main-content">
         <Topbar
           section={section}
           dark={dark}
+          user={authenticatedUser}
           notifications={notifications}
           menuOpen={menuOpen}
           activities={activities}
@@ -969,7 +1113,7 @@ const formatCurrency = (amount: number) => {
                 {section === 'Overview' ? 'A clear view of your market, stock, and customer accounts.' : section === 'Debt' ? 'Stay on top of outstanding customer balances.' : section === 'Paid' ? 'A record of completed customer payments.' : section === 'Pending' ? 'Review supplied orders and confirm payment or release reservations.' : section === 'Returns' ? 'Review customer returns, inspection decisions, and refunds.' : section === 'Sync Center' ? 'Review local operations and synchronize only after confirmation.' : section === 'Settings' ? 'Manage workspace preferences and access.' : section === 'Team members' ? 'People with access to this workspace.' : section === 'New Stocks' ? 'Review incoming inventory and recent receipts.' : section === 'Store' ? 'Receive, check, and record deliveries at your main store.' : section === 'Transfers' ? 'Record goods dispatched from the main store to a branch.' : 'Keep an eye on your products and stock levels.'}
               </p>
             </div>
-            {!['Overview', 'Paid', 'Settings', 'Team members', 'Inbox', 'Store', 'Transfers', 'Pending', 'Returns', 'Sync Center'].includes(section) && (
+            {!['Overview', 'Paid', 'Settings', 'Team members', 'Inbox', 'Store', 'Transfers', 'Pending', 'Returns', 'Sync Center'].includes(section) && !(section === 'Stocks' && authenticatedUser?.role === 'salesperson') && (
               <button className="primary-button" onClick={() => setModal(section === 'Debt' ? 'debt' : section === 'New Stocks' ? 'receipt' : 'product')}>
                 <Plus />
                 {section === 'Debt' ? 'Add debt' : section === 'New Stocks' ? 'Record reserve stock' : 'Add product'}
@@ -992,9 +1136,9 @@ const formatCurrency = (amount: number) => {
           />}
 
           {section === 'Returns' && <ReturnsSection currency={settings.currency} onInventoryChanged={async () => { try { await refreshProducts() } catch (error) { console.warn('Return saved but inventory refresh failed:', error) } }} />}
-          {section === 'Sync Center' && <SyncCenter currency={settings.currency} />}
+          <SyncCenter currency={settings.currency} visible={section === 'Sync Center'} accountKey={activityOwnerKey} isAdmin={authenticatedUser?.role === 'admin'} />
 
-          <PosCart active={section === 'POS'} products={products} productsLoading={productsLoading} productsError={productsError} currency={settings.currency} workspace={settings.workspace} lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)} onLocalSale={(stockUpdates) => setProducts(stockUpdates)} onRefreshProducts={refreshPosProducts} onOpen={() => go('POS')} onOrderCreated={(order) => { setPendingOrders((current) => [order, ...current.filter((item) => item.id !== order.id)]); void notify('New pending order', `${order.reference} · ${order.customerName || 'Walk-in customer'} · ${money(order.totalMinor / 100, settings.currency)}`, true, { type: 'system' }) }} onRegisterPrint={(print) => { pendingPrinter.current = print }} />
+          <PosCart active={section === 'POS'} products={products} user={authenticatedUser} productsLoading={productsLoading} productsError={productsError} currency={settings.currency} workspace={settings.workspace} lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)} onLocalSale={(stockUpdates) => setProducts(stockUpdates)} onRefreshProducts={refreshPosProducts} onOpen={() => go('POS')} onOrderCreated={(order) => { setPendingOrders((current) => [order, ...current.filter((item) => item.id !== order.id)]); void notify('New pending order', `${order.reference} · ${order.customerName || 'Walk-in customer'} · ${money(order.totalMinor / 100, settings.currency)}`, true, { type: 'system' }) }} onRegisterPrint={(print) => { pendingPrinter.current = print }} />
 
           {section === 'Stocks' && (
             <>
@@ -1018,6 +1162,7 @@ const formatCurrency = (amount: number) => {
                   onNotify={notify}
 
                   lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)}
+                  readOnly={authenticatedUser?.role === 'salesperson'}
                   onSaveEdit={async (id, updates) => {
                     const currentProduct = products.find((p) => p.id === id)
 
@@ -1249,6 +1394,8 @@ const formatCurrency = (amount: number) => {
               selectedInbox={selectedInbox}
               setSelectedInbox={(a) => setSelectedInbox(a)}
               setActivities={setActivities}
+              activityCollection={activityCollection ?? ''}
+              ownerKey={activityOwnerKey ?? ''}
             />
           )}
 
@@ -1258,6 +1405,7 @@ const formatCurrency = (amount: number) => {
     settings={settings}
     setSettings={setSettings}
     saving={settingsSaving}
+    readOnly={authenticatedUser?.role !== 'admin'}
     onSave={async () => {
       if (settingsSaveLock.current) return
 
@@ -1373,10 +1521,10 @@ const formatCurrency = (amount: number) => {
 )}
          
       
-      {/* {section === 'Team members' && <TeamPage />} */}
+      {section === 'Team members' && authenticatedUser?.role === 'admin' && <UserManagementSection />}
         </div>
 
-        <MobileNav section={section} go={go} />
+        <MobileNav section={section} user={authenticatedUser} go={go} />
 
         {modal && modal !== 'detail' && (
           <RecordModal
@@ -1405,7 +1553,7 @@ const formatCurrency = (amount: number) => {
                 ...draft,
                 paidAt: fullyPaid ? now() : draft.paidAt,
               }
-              const savedDebt: Debt = { ...updatedDebt, revision: (selectedDebt?.revision ?? 0) + 1 }
+              const savedDebt: Debt = { ...updatedDebt, revision: (selectedDebt?.revision ?? 0) + 1, syncStatus: 'Pending Sync' }
               const payload = { ...updatedDebt, operationId, expectedRevision: selectedDebt?.revision ?? 0 }
               const priorOperations = (await listQueuedOperations()).filter((operation) => operation.recordId === savedDebt.id && operation.type.startsWith('debt.') && operation.status !== 'synchronized')
               const queueDebtUpdate = async () => saveLocalRecordAndOperation('debts', savedDebt.id, savedDebt, {
@@ -1680,6 +1828,7 @@ function ProductTable({
   onSaveEdit,
   onDelete,
   lowStockThreshold,
+  readOnly = false,
 }: {
   products: Product[]
   onNotify: (s: string) => void
@@ -1689,6 +1838,7 @@ function ProductTable({
   ) => Promise<void>
   onDelete: (id: number) => void
   lowStockThreshold: number
+  readOnly?: boolean
 }) {
   const [openId, setOpenId] = useState<number | null>(null)
   const [draft, setDraft] = useState<Product | null>(null)
@@ -1699,6 +1849,7 @@ function ProductTable({
   )
 
   const startEditing = (product: Product) => {
+    if (readOnly) return
     setDraft({ ...product })
     setOpenId(null)
   }
@@ -1932,17 +2083,21 @@ function ProductTable({
                           >
                             View stock details
                           </button>
-                          <button onClick={() => startEditing(product)}>
-                            Edit Stock
-                          </button>
-                          <button
-                            onClick={() => {
-                              setOpenId(null)
-                              onDelete(product.id)
-                            }}
-                          >
-                            Delete stock
-                          </button>
+                          {!readOnly && (
+                            <>
+                              <button onClick={() => startEditing(product)}>
+                                Edit Stock
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setOpenId(null)
+                                  onDelete(product.id)
+                                }}
+                              >
+                                Delete stock
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </>
@@ -2162,14 +2317,15 @@ function Receipts({
 
 function DebtTable({ debts, paid, onOpen, currency }: { debts: Debt[]; paid: boolean; onOpen: (d: Debt) => void; currency: string }) {
   return <div className={`table-wrap record-list-scroll record-scroll-30${debts.length > 30 ? ' is-scrollable' : ''}`}><table><thead><tr><th>Customer</th><th>Invoice</th><th>Receipt RN</th><th>Amount</th><th>Remaining</th>
-  <th>{paid ? 'Paid at' : 'Due'}</th></tr></thead><tbody>{debts.map((d) => {
+  <th>{paid ? 'Paid at' : 'Due'}</th><th>Sync</th></tr></thead><tbody>{debts.map((d) => {
     const paidAmount = d.payments.reduce((a, p) => a + p.amount, 0)
     return <tr key={d.id} onClick={() => onOpen(d)} className="clickable-row"><td><div className="customer">
       <div className="avatar customer-avatar">{d.customer.slice(0, 2).toUpperCase()}</div><b>{d.customer}</b></div></td>
       <td>{d.invoice}</td><td>{d.receiptNumber || '—'}</td><td><b>{money(d.amount, currency )}</b></td>
       <td><b>{money(Math.max(0, d.amount - paidAmount), currency )}</b>
       <span className="progress"><i style={{ width: `${Math.min(100, (paidAmount / d.amount) * 100)}%` }} /></span></td>
-      <td><span className="status-pill success">{paid ? d.paidAt : 'Open · ' + d.due}</span></td></tr>
+      <td><span className="status-pill success">{paid ? d.paidAt : 'Open · ' + d.due}</span></td>
+      <td>{(() => { const syncStatus = d.syncStatus ?? (String(d.id).startsWith('offline-') ? 'Pending Sync' : 'Synced'); return <span className={`status-pill ${syncStatus === 'Synced' ? 'success' : 'warning'}`}>{syncStatus}</span> })()}</td></tr>
   })}</tbody></table>{!debts.length && <div className="empty"><CircleDollarSign />
   <b>{paid ? 'No paid debts' : 'No outstanding debts'}</b>
   <span>{paid ? 'Completed payments will appear here.' : 'All customer balances are clear.'}</span></div>}</div>
@@ -2450,6 +2606,7 @@ function SettingsPage({
   setSettings,
   onSave,
   saving,
+  readOnly = false,
 }: {
   settings: {
     workspace: string
@@ -2461,6 +2618,7 @@ function SettingsPage({
   setSettings: React.Dispatch<React.SetStateAction<typeof settings>>
   onSave: () => void | Promise<void>
   saving: boolean
+  readOnly?: boolean
 }) {
   return (
     <div className="settings-page mb-20">
@@ -2475,6 +2633,7 @@ function SettingsPage({
       <label>
         Workspace name
         <input
+          disabled={readOnly}
           value={settings.workspace}
           onChange={(e) =>
             setSettings((s) => ({ ...s, workspace: e.target.value }))
@@ -2485,6 +2644,7 @@ function SettingsPage({
       <label>
         Default currency
         <select
+          disabled={readOnly}
           value={settings.currency}
           onChange={(e) =>
             setSettings((s) => ({ ...s, currency: e.target.value }))
@@ -2500,6 +2660,7 @@ function SettingsPage({
       <label>
         Notifications
         <select
+          disabled={readOnly}
           value={settings.notifications}
           onChange={(e) =>
             setSettings((s) => ({ ...s, notifications: e.target.value }))
@@ -2514,6 +2675,7 @@ function SettingsPage({
       <label>
         Low stock alert threshold
         <input
+          disabled={readOnly}
           type="number"
           value={settings.lowStockThreshold}
           onChange={(e) =>
@@ -2525,6 +2687,7 @@ function SettingsPage({
       <label>
         Date format
         <select
+          disabled={readOnly}
           value={settings.dateFormat}
           onChange={(e) =>
             setSettings((s) => ({ ...s, dateFormat: e.target.value }))
@@ -2536,17 +2699,23 @@ function SettingsPage({
         </select>
       </label>
 
-      <button
-        className="primary-button"
-        onClick={onSave}
-        disabled={saving}
-      >
-        {saving ? 'Saving...' : (
-          <>
-            <Check /> Save changes
-          </>
-        )}
-      </button>
+      {readOnly ? (
+        <p className="text-sm text-slate-500" role="status">
+          Only an administrator can change workspace settings.
+        </p>
+      ) : (
+        <button
+          className="primary-button"
+          onClick={onSave}
+          disabled={saving}
+        >
+          {saving ? 'Saving...' : (
+            <>
+              <Check /> Save changes
+            </>
+          )}
+        </button>
+      )}
     </div>
   )
 }

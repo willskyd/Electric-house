@@ -1,11 +1,17 @@
 import { NextResponse } from "next/server";
 import clientPromise from "@/lib/mongodb";
 import { INVENTORY_DB, InventoryError } from "@/lib/inventory";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "You do not have permission to view branches" }, { status: 403 });
+    }
     const client = await clientPromise();
     const records = await client.db(INVENTORY_DB).collection("branches").find({}).sort({ name: 1 }).toArray();
     const persisted = records.map(({ _id, ...record }) => record);
@@ -18,6 +24,11 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager"])) {
+      return NextResponse.json({ message: "Only admins and managers can create branches" }, { status: 403 });
+    }
     const body: unknown = await request.json().catch(() => null);
     if (typeof body !== "object" || body === null) throw new InventoryError("Branch details are invalid");
     const { id, name } = body as Record<string, unknown>;

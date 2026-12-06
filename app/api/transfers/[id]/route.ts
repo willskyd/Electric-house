@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Document } from "mongodb";
 import { NextResponse } from "next/server";
+import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 import clientPromise from "@/lib/mongodb";
 import { applyStockDelta, ensureCollections, InventoryError, INVENTORY_DB, InventoryProduct, isTransactionUnavailable, MOVEMENT_COLLECTION, recordStockMovement, readLowStockThreshold, StringIdDocument, withInventoryTransaction } from "@/lib/inventory";
 import { aggregateTransferLines, parseTransferInput } from "@/lib/transfer-input";
@@ -25,6 +26,11 @@ function aggregateStoredLines(lines: Array<Record<string, unknown>>) {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
+    const authSession = await resolveRequestSession(request);
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 });
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) {
+      return NextResponse.json({ message: "Only admins and managers can edit transfers" }, { status: 403 });
+    }
     const { id } = await params;
     let raw: unknown;
     try { raw = await request.json(); } catch { throw new InventoryError("Request body must be valid JSON"); }

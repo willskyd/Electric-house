@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ClientSession, Document } from 'mongodb'
 import { NextResponse } from 'next/server'
 import clientPromise from '@/lib/mongodb'
+import { hasRole, resolveRequestSession } from '@/lib/auth-session'
 import { ensureCollections, InventoryError, INVENTORY_DB, isTransactionUnavailable, MOVEMENT_COLLECTION, readLowStockThreshold, recordStockMovement } from '@/lib/inventory'
 
 const COLLECTION = 'pendingOrders'
@@ -80,8 +81,11 @@ function parseItems(value: unknown): {
       : {}),
   }))
 }
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request)
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 })
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) return NextResponse.json({ message: "You do not have permission to view pending orders" }, { status: 403 })
     const client = await clientPromise()
     const db = client.db(INVENTORY_DB)
     const rows = await db.collection<OrderDoc>(COLLECTION).find({}).sort({ createdAt: -1 }).toArray()
@@ -100,6 +104,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request)
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 })
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) return NextResponse.json({ message: "You do not have permission to create pending orders" }, { status: 403 })
     const body: unknown = await request.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InventoryError('Pending order details are invalid')
     const input = body as Record<string, unknown>
@@ -163,6 +170,9 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
+    const authSession = await resolveRequestSession(request)
+    if (!authSession) return NextResponse.json({ message: "Authentication required" }, { status: 401 })
+    if (!hasRole(authSession, ["admin", "manager", "salesperson"])) return NextResponse.json({ message: "You do not have permission to process pending orders" }, { status: 403 })
     const body: unknown = await request.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InventoryError('Order action is invalid')
     const input = body as Record<string, unknown>

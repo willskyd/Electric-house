@@ -2,6 +2,7 @@ import { ArrowLeftRight, Boxes, ChevronDown, CircleDollarSign, ClipboardList, Cr
 
 import type { Section } from './types'
 import { nav } from './data'
+import { canAccessSection, type AppRole } from './permissions'
 
 const iconMap = {
   Overview: LayoutDashboard,
@@ -20,6 +21,7 @@ const iconMap = {
 
 export function Sidebar({
   section,
+  user,
   sidebar,
   settings,
   pendingCount = 0,
@@ -28,6 +30,7 @@ export function Sidebar({
   onSignOut,
 }: {
   section: Section
+  user: { email: string; role: AppRole } | null
   sidebar: boolean
   settings: { workspace: string }
   pendingCount?: number
@@ -57,7 +60,7 @@ export function Sidebar({
 
       <p className="nav-label">Workspace</p>
       <nav>
-        {nav.map(({ label }) => {
+        {nav.filter(({ label }) => canAccessSection(user?.role, label as Section)).map(({ label }) => {
           const Icon = iconMap[label as keyof typeof iconMap] || LayoutDashboard
           const displayLabel = label === 'New Stocks' ? 'Reserve' : label
           return (
@@ -73,14 +76,18 @@ export function Sidebar({
 
       <div className="sidebar-bottom">
         <p className="nav-label">Manage</p>
-        <button className={`nav-item ${section === 'Settings' ? 'active' : ''}`} onClick={() => onGo('Settings')}>
-          <Settings />
-          {sidebar && <span>Settings</span>}
-        </button>
-        <button className={`nav-item ${section === 'Team members' ? 'active' : ''}`} onClick={() => onGo('Team members')}>
-          <Users />
-          {sidebar && <span>Team members</span>}
-        </button>
+        {canAccessSection(user?.role, 'Settings') && (
+          <button className={`nav-item ${section === 'Settings' ? 'active' : ''}`} onClick={() => onGo('Settings')}>
+            <Settings />
+            {sidebar && <span>Settings</span>}
+          </button>
+        )}
+        {user?.role === 'admin' && (
+          <button className={`nav-item ${section === 'Team members' ? 'active' : ''}`} onClick={() => onGo('Team members')}>
+            <Users />
+            {sidebar && <span>User Management</span>}
+          </button>
+        )}
         <div className="help-card">
           {sidebar && <>
             <Sparkles />
