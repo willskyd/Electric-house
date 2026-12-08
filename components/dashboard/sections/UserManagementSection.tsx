@@ -197,7 +197,7 @@ export function UserManagementSection() {
           </label>
 
           <label className="block text-sm font-medium text-[var(--muted)]">
-            Temporary password
+            Password
             <input
               required
               type="password"

@@ -1,4 +1,4 @@
-export type Section = 'Overview' | 'Stocks' | 'New Stocks' | 'Store' | 'Transfers' | 'Debt' | 'Paid' | 'Pending' | 'Returns' | 'Sync Center' | 'Settings' | 'Team members' | 'Inbox' | 'POS'
+export type Section = 'Overview' | 'Stocks' | 'New Stocks' | 'Expenses' | 'Store' | 'Transfers' | 'Debt' | 'Paid' | 'Pending' | 'Returns' | 'Sync Center' | 'Settings' | 'Team members' | 'Inbox' | 'POS'
 
 export type Product = {
   id: number
@@ -81,6 +81,7 @@ export type DebtItem = {
   sku?: string
   quantity?: number
   unitPrice?: number
+  unitPriceMinor?: number
   stockUnits?: number
   price: number
   date?: string
@@ -158,7 +159,7 @@ export type Sale = {
   taxMinor: number
   totalMinor: number
   payment: {
-    method: 'cash' | 'transfer' | 'cash+transfer'
+    method: 'cash' | 'transfer' | 'cash+transfer' | 'debt-settlement'
     status: 'paid'
     amountTenderedMinor: number
     changeMinor: number
@@ -170,9 +171,12 @@ export type Sale = {
   pendingOrderId?: string
   pendingOrderReference?: string
   localPending?: boolean
+  sourceType?: 'debt-settlement'
+  debtId?: string
 }
 
 export type PendingOrderStatus = 'Pending' | 'Accepted' | 'Rejected'
+export type PendingOrderPayment = { id: string; amountMinor: number; createdAt: string; createdByUserId?: string; createdByEmail: string; createdByRole: 'admin' | 'manager' | 'salesperson'; syncStatus?: 'Pending Sync' | 'Synced' | 'Sync Failed' }
 export type PendingOrderLine = { productId: number; name: string; sku: string; barcode?: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }
 export type PendingOrder = {
   id: string
@@ -184,6 +188,16 @@ export type PendingOrder = {
   items: PendingOrderLine[]
   subtotalMinor: number
   totalMinor: number
+  amountMinor?: number
+  totalPaidMinor?: number
+  outstandingMinor?: number
+  paymentStatus?: 'Unpaid' | 'Partially paid' | 'Paid' | 'Legacy amount unavailable'
+  payments?: PendingOrderPayment[]
+  settlementStatus?: 'No funds collected' | 'Refund review required'
+  amountReconciliation?: { amountMinor: number; reason: string; at: string | Date; userId?: string; email: string; role: 'admin' | 'manager' }
+  rejectedAt?: string
+  rejectedByEmail?: string
+  rejectedByRole?: 'admin' | 'manager' | 'salesperson'
   history: Array<{ at: string; actor: string; event: string; detail?: string }>
   sale?: Sale
   rejectionReason?: string

@@ -1,6 +1,8 @@
-import { ArrowLeftRight, Bell, ChevronRight, Clock3, ClipboardList, Inbox, LogOut, Menu, Moon, RefreshCw, RotateCcw, Sun, Store } from 'lucide-react'
+import { ArrowLeftRight, Bell, ChevronRight, Clock3, ClipboardList, Inbox, LogOut, Menu, Moon, RefreshCw, RotateCcw, Sun, Store, Wallet } from 'lucide-react'
 
 import type { Activity, Section } from './types'
+import { sortActivitiesNewestFirst } from './utils'
+import { canAccessSection } from './permissions'
 
 export function Topbar({
   section,
@@ -34,7 +36,7 @@ export function Topbar({
   onViewNotification: (notification: Activity) => void
 }) {
   const unreadCount = activities.filter((item) => !item.read).length
-  const latestActivities = activities.slice(0, 6)
+  const latestActivities = sortActivitiesNewestFirst(activities).slice(0, 6)
   const adminPhone = (process.env.NEXT_PUBLIC_ADMIN_PHONE ?? '').replace(/[^\d+]/g, '')
   const roleLabel =
     user?.role === 'admin' ? 'Administrator'
@@ -148,7 +150,7 @@ export function Topbar({
       </div>
 
       {menuOpen && (
-        <div className="absolute right-0 top-16 z-50 w-[280px] rounded-br-none rounded-t-none rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl md:hidden dark:border-slate-700 dark:bg-[#163d25]">
+        <div className="absolute right-0 top-16 z-50 max-h-[calc(100dvh-5rem)] w-[min(280px,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-br-none rounded-t-none rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl md:hidden dark:border-slate-700 dark:bg-[#163d25]">
           <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-100 px-3 py-2 dark:bg-green-800">
             <div className="grid h-9 w-9 place-items-center rounded-full bg-slate-200 text-xs font-bold text-slate-700 dark:bg-green-700 dark:text-slate-100">
               {(user?.email ?? 'U').slice(0, 2).toUpperCase()}
@@ -170,7 +172,7 @@ export function Topbar({
             </button> */}
             <button type="button" aria-current={section === 'Pending' ? 'page' : undefined} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 ${section === 'Pending' ? 'bg-slate-100 font-semibold dark:bg-slate-800' : ''}`} onClick={() => { onToggleMenu(); onOpenSection('Pending'); }}>
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-slate-700 dark:bg-green-700 dark:text-slate-100"><Clock3 className="h-4 w-4" /></span>
-              <span className="flex-1">Pending</span>{pendingCount > 0 && <b className="rounded-full bg-red-600 px-2 py-0.5 text-xs text-white">{pendingCount > 99 ? '99+' : pendingCount}</b>}
+              <span className="flex-1">Procurement</span>{pendingCount > 0 && <b className="rounded-full bg-red-600 px-2 py-0.5 text-xs text-white">{pendingCount > 99 ? '99+' : pendingCount}</b>}
             </button>
             <button type="button" aria-current={section === 'Returns' ? 'page' : undefined} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 ${section === 'Returns' ? 'bg-slate-100 font-semibold dark:bg-slate-800' : ''}`} onClick={() => { onToggleMenu(); onOpenSection('Returns'); }}>
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-slate-700 dark:bg-green-700 dark:text-slate-100"><RotateCcw className="h-4 w-4" /></span>Returns
@@ -181,6 +183,7 @@ export function Topbar({
             <button type="button" aria-current={section === 'New Stocks' ? 'page' : undefined} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 ${section === 'New Stocks' ? 'bg-slate-100 font-semibold dark:bg-slate-800' : ''}`} onClick={() => { onToggleMenu(); onOpenSection('New Stocks'); }}>
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-slate-700 dark:bg-green-700 dark:text-slate-100"><ClipboardList className="h-4 w-4" /></span>Reserve
             </button>
+            {canAccessSection(user?.role, 'Expenses') && <button type="button" aria-current={section === 'Expenses' ? 'page' : undefined} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={() => { onToggleMenu(); onOpenSection('Expenses'); }}><span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-slate-700 dark:bg-green-700 dark:text-slate-100"><Wallet className="h-4 w-4" /></span>Expenses</button>}
             <button type="button" aria-current={section === 'Transfers' ? 'page' : undefined} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-600 dark:text-slate-200 dark:hover:bg-slate-800 ${section === 'Transfers' ? 'bg-slate-100 font-semibold dark:bg-slate-800' : ''}`} onClick={() => { onToggleMenu(); onOpenSection('Transfers'); }}>
               <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-200 text-slate-700 dark:bg-green-700 dark:text-slate-100"><ArrowLeftRight className="h-4 w-4" /></span>
               Transfers

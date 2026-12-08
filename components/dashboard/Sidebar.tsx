@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Boxes, ChevronDown, CircleDollarSign, ClipboardList, CreditCard, LayoutDashboard, LogOut, Package, Settings, Sparkles, Store, Users, X, RotateCcw, RefreshCw, Clock3 } from 'lucide-react'
+import { ArrowLeftRight, Boxes, ChevronDown, CircleDollarSign, ClipboardList, CreditCard, LayoutDashboard, LogOut, Package, Settings, Sparkles, Store, Users, X, RotateCcw, RefreshCw, Clock3, Wallet } from 'lucide-react'
 
 import type { Section } from './types'
 import { nav } from './data'
@@ -17,6 +17,7 @@ const iconMap = {
   'Team members': Users,
   Returns: RotateCcw,
   'Sync Center': RefreshCw,
+  Expenses: Wallet,
 } as const
 
 export function Sidebar({
@@ -62,7 +63,7 @@ export function Sidebar({
       <nav>
         {nav.filter(({ label }) => canAccessSection(user?.role, label as Section)).map(({ label }) => {
           const Icon = iconMap[label as keyof typeof iconMap] || LayoutDashboard
-          const displayLabel = label === 'New Stocks' ? 'Reserve' : label
+          const displayLabel = label === 'New Stocks' ? 'Reserve' : label === 'Pending' ? 'Procurement' : label
           return (
             <button key={label} className={section === label ? 'nav-item active' : 'nav-item'} onClick={() => onGo(label as Section)} title={!sidebar ? displayLabel : undefined}>
               <Icon />

@@ -2,6 +2,7 @@ export const nav = [
   { label: 'Overview', icon: 'overview' },
   { label: 'Stocks', icon: 'stocks' },
   { label: 'New Stocks', icon: 'new-stocks' },
+  { label: 'Expenses', icon: 'expenses' },
   { label: 'Store', icon: 'store' },
   { label: 'Transfers', icon: 'transfers' },
   { label: 'Debt', icon: 'debt' },

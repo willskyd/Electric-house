@@ -428,7 +428,7 @@ export async function POST(request: Request) {
             amountTenderedMinor,
             cashReceivedMinor,
             transferReceivedMinor,
-            changeMinor: amountTenderedMinor - totalMinor,
+            changeMinor: Math.max(0, cashReceivedMinor - Math.max(0, totalMinor - transferReceivedMinor)),
           },
           requestHash,
         };

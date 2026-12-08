@@ -810,3 +810,100 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 @media(max-width:480px){.debt-create-modal{width:calc(100vw - 16px)}.debt-create-modal form{padding:12px}.debt-pick-items,.debt-items-bought{padding:10px}.debt-pick-row{grid-template-columns:minmax(0,1fr) 82px;gap:8px}.debt-item-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}.debt-item-row>div:first-child{grid-column:1;grid-row:1}.debt-item-actions{grid-column:2;grid-row:1;align-self:start}.debt-item-edit{gap:5px}.debt-item-edit input{width:72px}.debt-items-heading{gap:8px}.debt-items-heading h3{min-width:0}.search-product-options button{align-items:flex-start;gap:6px;padding:8px}.search-product-stock{max-width:42%;font-size:9px}.pos-discount-controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 .returns-history-table{width:100%;min-width:0!important;table-layout:fixed}.returns-history-table td,.returns-history-table th{overflow-wrap:anywhere;word-break:break-word}.returns-table-wrap{min-width:0;max-width:100%;overflow:hidden}
 @media(max-width:720px){.returns-toolbar{align-items:stretch;flex-direction:column}.returns-search{box-sizing:border-box;width:100%;min-width:0;flex:none}.returns-toolbar select,.returns-toolbar>button{box-sizing:border-box;width:100%;max-width:100%}.returns-history-table thead{display:none}.returns-history-table,.returns-history-table tbody{display:block;width:100%}.returns-history-table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px;padding:8px 0;border-bottom:1px solid var(--line)}.returns-history-table tbody td{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:3px;min-width:0;padding:7px 4px!important;font-size:11px}.returns-history-table tbody td::before{color:var(--muted);font-size:9px;font-weight:600}.returns-company-table tbody td:nth-child(1)::before{content:'Reference'}.returns-company-table tbody td:nth-child(2)::before{content:'Supplier'}.returns-company-table tbody td:nth-child(3)::before{content:'Product'}.returns-company-table tbody td:nth-child(4)::before{content:'Qty returned'}.returns-company-table tbody td:nth-child(5)::before{content:'Value'}.returns-company-table tbody td:nth-child(6)::before{content:'Outstanding'}.returns-company-table tbody td:nth-child(7)::before{content:'Status'}.returns-company-table tbody td:nth-child(8)::before{content:'Date'}.returns-company-table tbody td:nth-child(9)::before{content:'Details'}.returns-customer-table tbody td:nth-child(1)::before{content:'Reference'}.returns-customer-table tbody td:nth-child(2)::before{content:'Customer'}.returns-customer-table tbody td:nth-child(3)::before{content:'Original sale'}.returns-customer-table tbody td:nth-child(4)::before{content:'Reason'}.returns-customer-table tbody td:nth-child(5)::before{content:'Amount'}.returns-customer-table tbody td:nth-child(6)::before{content:'Status'}.returns-customer-table tbody td:nth-child(7)::before{content:'Refund'}.returns-customer-table tbody td:nth-child(8)::before{content:'Sync'}.returns-customer-table tbody td:nth-child(9)::before{content:'Details'}.returns-table-wrap{padding:10px!important}}
+
+
+/* Expenses records layout */
+.expenses-page {
+  display: grid;
+  gap: 20px;
+  margin-bottom: 80px;
+}
+.expenses-page .debt-total {
+  margin: 0;
+}
+.expenses-panel {
+  min-width: 0;
+  overflow: hidden;
+}
+.expenses-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  min-height: 76px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.expenses-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 180px;
+  max-width: 380px;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--muted);
+}
+.expenses-search svg,
+.expense-date-filter svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.expenses-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+}
+.expense-date-filter {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.expense-date-filter input {
+  width: 132px;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+.expenses-message {
+  padding: 12px 20px 0;
+  color: var(--green);
+  font-size: 12px;
+}
+@media (max-width: 760px) {
+  .expenses-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 14px;
+  }
+  .expenses-search,
+  .expense-date-filter {
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  .expense-date-filter input {
+    flex: 1;
+    width: 100%;
+  }
+}

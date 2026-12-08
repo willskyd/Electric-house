@@ -4,17 +4,17 @@ export type AppRole = 'admin' | 'manager' | 'salesperson'
 
 const sectionsByRole: Record<AppRole, Section[]> = {
   admin: [
-    'Overview', 'Stocks', 'New Stocks', 'Store', 'Transfers',
+    'Overview', 'Stocks', 'New Stocks', 'Expenses', 'Store', 'Transfers',
     'Debt', 'Paid', 'Pending', 'Returns', 'Sync Center',
     'Settings', 'Team members', 'Inbox', 'POS',
   ],
   manager: [
-    'Overview', 'Stocks', 'New Stocks', 'Store', 'Transfers',
+    'Overview', 'Stocks', 'New Stocks', 'Expenses', 'Store', 'Transfers',
     'Debt', 'Paid', 'Pending', 'Returns', 'Sync Center',
     'Settings', 'Inbox', 'POS',
   ],
   salesperson: [
-    'Overview', 'Stocks', 'New Stocks', 'Store', 'Transfers',
+    'Overview', 'Stocks', 'New Stocks', 'Expenses', 'Store', 'Transfers',
     'Debt', 'Paid', 'Pending', 'Returns', 'Sync Center',
     'Settings', 'Inbox', 'POS',
   ],

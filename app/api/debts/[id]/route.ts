@@ -19,6 +19,96 @@ function publicDebt(value: Record<string, any>) {
   return debt;
 }
 
+function debtSettlementSaleId(debtId: unknown) {
+  const hash = createHash("sha256").update(String(debtId)).digest("hex").slice(0, 32);
+  return `debt-settlement-${hash}`;
+}
+
+async function ensureDebtSettlementSale(db: any, debt: any, saleId: string, authSession: any) {
+  const createdAt = new Date(String(debt.paidAt));
+  const totalMinor = Math.round(Number(debt.amount) * 100);
+
+  if (!Number.isFinite(createdAt.getTime()) || !Number.isSafeInteger(totalMinor) || totalMinor <= 0) {
+    throw new Error("Completed debt has an invalid settlement date or amount");
+  }
+
+  const settings = await db.collection("settings").findOne({ key: "workspace" });
+  const workspace = typeof settings?.workspace === "string" && settings.workspace.trim()
+    ? settings.workspace.trim()
+    : "Electric House";
+  const currency = ["NGN", "USD", "EUR", "GBP"].includes(String(settings?.currency))
+    ? String(settings.currency)
+    : "NGN";
+
+  const sourceItems = Array.isArray(debt.items) ? debt.items : [];
+  const items = sourceItems.map((item: any) => {
+    const quantityValue = Number(item.quantity ?? 1);
+    const quantity = Math.round(quantityValue * 1000) / 1000;
+    const lineTotalMinor = Number.isFinite(Number(item.price))
+      ? Math.round(Number(item.price) * 100)
+      : Math.round(Number(item.unitPrice ?? 0) * quantity * 100);
+    const unitPriceMinor = Number.isSafeInteger(item.unitPriceMinor) && item.unitPriceMinor >= 0
+      ? item.unitPriceMinor
+      : Math.round(Number(item.unitPrice ?? (lineTotalMinor / 100 / quantity)) * 100);
+
+    return {
+      productId: Number.isSafeInteger(item.productId) && item.productId > 0 ? item.productId : 0,
+      name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : "Debt item",
+      sku: String(item.sku ?? item.model ?? ""),
+      barcode: String(item.barcode ?? ""),
+      quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+      unitPriceMinor: Number.isSafeInteger(unitPriceMinor) && unitPriceMinor >= 0 ? unitPriceMinor : 0,
+      lineTotalMinor: Number.isSafeInteger(lineTotalMinor) && lineTotalMinor >= 0 ? lineTotalMinor : 0,
+    };
+  });
+
+  if (!items.length) {
+    items.push({
+      productId: 0,
+      name: `Debt settlement ${String(debt.invoice ?? "")}`.trim(),
+      sku: "",
+      barcode: "",
+      quantity: 1,
+      unitPriceMinor: totalMinor,
+      lineTotalMinor: totalMinor,
+    });
+  }
+
+  const sale = {
+    _id: saleId,
+    id: saleId,
+    receiptNumber: `DS-${createdAt.toISOString().slice(0, 10).replace(/-/g, "")}-${saleId.slice(-8).toUpperCase()}`,
+    businessName: workspace,
+    currency,
+    createdAt,
+    sourceType: "debt-settlement",
+    debtId: String(debt.id),
+    createdByUserId: authSession.source === "staff" ? authSession.userId : undefined,
+    createdByEmail: authSession.email,
+    createdByRole: authSession.role,
+    items,
+    subtotalMinor: totalMinor,
+    discountMinor: 0,
+    taxMinor: 0,
+    totalMinor,
+    customerName: String(debt.customer ?? ""),
+    payment: {
+      method: "debt-settlement",
+      status: "paid",
+      amountTenderedMinor: totalMinor,
+      changeMinor: 0,
+    },
+  };
+
+  const sales = db.collection("sales");
+  await sales.updateOne({ _id: saleId }, { $setOnInsert: sale }, { upsert: true });
+  const saved = await sales.findOne({ _id: saleId });
+
+  if (!saved || saved.sourceType !== "debt-settlement" || String(saved.debtId) !== String(debt.id)) {
+    throw new Error("Could not confirm the debt-settlement receipt");
+  }
+}
+
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const authSession = await resolveRequestSession(request);
@@ -38,7 +128,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) return NextResponse.json({ message: "A valid debt revision is required" }, { status: 400 });
 
     const client = await clientPromise();
-    const collection = client.db(DB_NAME).collection<any>(COLLECTION);
+    const db = client.db(DB_NAME);
+    const collection = db.collection<any>(COLLECTION);
     const existing = await collection.findOne(selector);
     if (!existing) return NextResponse.json({ message: "Debt not found" }, { status: 404 });
     const updates: Record<string, unknown> = {};
@@ -47,13 +138,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
     if (authSession.role === "salesperson") {
       const paymentFields = ["payments", "paidAt"];
-      const restrictedChanges = Object.keys(updates).filter((field) => {
-        if (paymentFields.includes(field)) return false;
-        return JSON.stringify(updates[field]) !== JSON.stringify(existing[field]);
-      });
-      if (restrictedChanges.length > 0) {
-        return NextResponse.json({ message: "Salespeople can only record debt payments, not change debt details" }, { status: 403 });
+
+      for (const field of Object.keys(updates)) {
+        if (!paymentFields.includes(field)) {
+          delete updates[field];
+        }
       }
+
       if (!("payments" in updates)) {
         return NextResponse.json({ message: "A payment update is required" }, { status: 400 });
       }
@@ -63,6 +154,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const priorOperation = (existing.appliedOperations ?? []).find((operation: any) => operation.id === input.operationId);
     if (priorOperation) {
       if (priorOperation.hash !== requestHash) return NextResponse.json({ message: "Operation ID was already used for different debt details" }, { status: 409 });
+      if (typeof existing.settlementSaleId === "string" && existing.paidAt) {
+        await ensureDebtSettlementSale(db, existing, existing.settlementSaleId, authSession);
+      }
       return NextResponse.json(publicDebt(existing));
     }
 
@@ -84,12 +178,37 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       if (paid > amount) return NextResponse.json({ message: "Payments cannot exceed the debt balance" }, { status: 400 });
       if (updates.paidAt && paid !== amount) return NextResponse.json({ message: "A debt can only be marked paid when its full balance is covered" }, { status: 400 });
     }
+    let settlementSaleId: string | null = null;
+    if (updates.payments !== undefined) {
+      const previousPaidMinor = (existing.payments ?? []).reduce((sum: number, payment: any) => sum + Math.round(Number(payment.amount) * 100), 0);
+      const nextPayments = updates.payments as Array<{ amount: number; date: string }>;
+      const nextPaidMinor = nextPayments.reduce((sum, payment) => sum + Math.round(Number(payment.amount) * 100), 0);
+      const previousAmountMinor = Math.round(Number(existing.amount) * 100);
+      const nextAmountMinor = Math.round(Number(updates.amount ?? existing.amount) * 100);
+      const wasFullyPaid = previousAmountMinor > 0 && previousPaidMinor >= previousAmountMinor;
+      const isFullyPaid = nextAmountMinor > 0 && nextPaidMinor >= nextAmountMinor;
+
+      if (!wasFullyPaid && isFullyPaid) {
+        const completionDate = updates.paidAt ?? nextPayments.at(-1)?.date;
+        if (typeof completionDate !== "string" || !Number.isFinite(Date.parse(completionDate))) {
+          return NextResponse.json({ message: "A valid final payment date is required" }, { status: 400 });
+        }
+        updates.paidAt = completionDate;
+        settlementSaleId = typeof existing.settlementSaleId === "string"
+          ? existing.settlementSaleId
+          : debtSettlementSaleId(existing.id ?? id);
+      }
+    }
+
     const result = await collection.updateOne(
       { ...selector, revision: existing.revision ?? { $exists: false }, appliedOperations: { $not: { $elemMatch: { id: input.operationId } } } },
-      { $set: { ...updates, revision: currentRevision + 1 }, $push: { appliedOperations: { id: input.operationId, hash: requestHash } } } as any,
+      { $set: { ...updates, ...(settlementSaleId ? { settlementSaleId } : {}), revision: currentRevision + 1 }, $push: { appliedOperations: { id: input.operationId, hash: requestHash } } } as any,
     );
     if (result.matchedCount === 0) return NextResponse.json({ message: "Debt changed on the server. Review the current record before retrying." }, { status: 409 });
     const updated = await collection.findOne(selector);
+    if (settlementSaleId && updated) {
+      await ensureDebtSettlementSale(db, updated, settlementSaleId, authSession);
+    }
     return NextResponse.json(publicDebt(updated));
   } catch (error) {
     console.error("Failed to update debt:", error);

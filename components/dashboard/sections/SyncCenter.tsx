@@ -211,10 +211,11 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
   }, [refresh])
 
   const isAccountActivity = (operation: QueuedOperation) => operation.type.startsWith('activity.')
+  const isAccountScoped = (operation: QueuedOperation) => isAccountActivity(operation) || /^(expense\.|procurement\.)/.test(operation.type)
   const canSyncForAccount = (operation: QueuedOperation) =>
-    !isAccountActivity(operation) || (!!accountKey && operation.ownerKey === accountKey)
+    !isAccountScoped(operation) || (!!accountKey && operation.ownerKey === accountKey)
   const accountReviewOperations = operations.filter((operation) =>
-    isAccountActivity(operation) && operation.status !== 'synchronized' && !canSyncForAccount(operation)
+    isAccountScoped(operation) && operation.status !== 'synchronized' && !canSyncForAccount(operation)
   )
   const pending = operations.filter((operation) =>
     canSyncForAccount(operation) && (operation.status === 'pending' || operation.status === 'failed')
@@ -229,7 +230,12 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
     if (!operation.recordCollection || operation.recordId === undefined) return
     const rows = await readLocalCollection<Record<string, unknown>>(operation.recordCollection)
     const record = rows.find((row) => String(row.id) === String(operation.recordId))
-    if (record) await writeLocalRecord(operation.recordCollection, operation.recordId, { ...record, syncStatus }, syncStatus !== 'Synced')
+    if (record) {
+      const payments = operation.type === 'pending-order.payment' && Array.isArray(record.payments)
+        ? record.payments.map((payment) => payment && typeof payment === 'object' && 'id' in payment && payment.id === operation.id ? { ...payment, syncStatus } : payment)
+        : record.payments
+      await writeLocalRecord(operation.recordCollection, operation.recordId, { ...record, ...(payments ? { payments } : {}), syncStatus }, syncStatus !== 'Synced')
+    }
   }
 
   const synchronize = async (automatic = false) => {
@@ -252,7 +258,7 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
       if (dependencies.some((dependency) => !done.has(dependency))) {
         const dependencyError = 'Waiting for a required earlier operation. Resolve or retry that operation first.'
         await updateQueuedOperation({ ...operation, status: 'failed', error: dependencyError })
-        if (operation.type.startsWith('debt.')) await setRecordSyncStatus(operation, 'Sync Failed')
+        if (/^(debt\.|expense\.|procurement\.|pending-order\.payment)/.test(operation.type)) await setRecordSyncStatus(operation, 'Sync Failed')
         outcomes.push({ id: operation.id, ok: false, message: dependencyError })
         continue
       }
@@ -266,7 +272,7 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
           const conflict = response.status === 409
           const failed = { ...operation, status: conflict ? 'conflicted' as const : 'failed' as const, error: typeof result?.message === 'string' ? result.message : `Server returned ${response.status}` }
           await updateQueuedOperation(failed)
-          if (operation.type.startsWith('debt.')) await setRecordSyncStatus(operation, 'Sync Failed')
+          if (/^(debt\.|expense\.|procurement\.|pending-order\.payment)/.test(operation.type)) await setRecordSyncStatus(operation, 'Sync Failed')
           outcomes.push({ id: operation.id, ok: false, message: failed.error! }); continue
         }
         const complete = { ...operation, status: 'synchronized' as const, completedAt: new Date().toISOString(), error: undefined }
@@ -276,6 +282,18 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
         } else if (operation.type === 'pending-order.accept' || operation.type === 'pending-order.reject') {
           if (operation.recordId !== undefined && result?.order) await markLocalRecordSynchronized('pendingOrders', operation.recordId, { ...result.order, ...(result.sale ? { sale: result.sale } : {}) })
           if (result?.sale && typeof result.sale.id === 'string') await writeLocalRecord('sales', result.sale.id, result.sale, false)
+        } else if (operation.type === 'pending-order.payment' && operation.recordId !== undefined && result?.order) {
+          const hasPendingOrderAction = operationsToSync.some((candidate) => candidate.recordId === operation.recordId && candidate.type.startsWith('pending-order.') && candidate.id !== operation.id && !done.has(candidate.id))
+          if (!hasPendingOrderAction) await markLocalRecordSynchronized('pendingOrders', operation.recordId, result.order)
+        } else if (operation.type === 'pending-order.reconcile-amount' && operation.recordId !== undefined && result?.order) {
+          const hasPendingOrderAction = operationsToSync.some((candidate) => candidate.recordId === operation.recordId && candidate.type.startsWith('pending-order.') && candidate.id !== operation.id && !done.has(candidate.id))
+          if (!hasPendingOrderAction) await markLocalRecordSynchronized('pendingOrders', operation.recordId, result.order)
+        } else if (operation.type.startsWith('procurement.') && operation.recordId !== undefined && result?.order) {
+          const hasPendingProcurementAction = operationsToSync.some((candidate) => candidate.recordId === operation.recordId && candidate.type.startsWith('procurement.') && candidate.id !== operation.id && !done.has(candidate.id))
+          if (!hasPendingProcurementAction) await markLocalRecordSynchronized('procurementOrders', operation.recordId, result.order)
+        } else if (operation.type === 'procurement.create' && operation.recordId !== undefined && result?.id) {
+          const hasPendingPayment = operationsToSync.some((candidate) => candidate.recordId === operation.recordId && candidate.type === 'procurement.payment' && !done.has(candidate.id))
+          if (!hasPendingPayment) await markLocalRecordSynchronized('procurementOrders', operation.recordId, result)
         } else if (operation.recordCollection && operation.recordId !== undefined) {
           const syncedResult = result && typeof result === 'object' && !Array.isArray(result) ? { ...result, syncStatus: 'Synced' } : result
           await markLocalRecordSynchronized(operation.recordCollection, operation.recordId, syncedResult)
@@ -298,8 +316,8 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
           }
         }
         await updateQueuedOperation(complete); done.add(operation.id); outcomes.push({ id: operation.id, ok: true, message: 'Synchronized' })
-        if (operation.type.startsWith('debt.')) await setRecordSyncStatus(operation, 'Synced')
-        if (/^(store\.receipt\.|transfer\.|sale\.|debt\.create|stock\.|pending-order\.)/.test(operation.type)) inventoryOperations.push(operation)
+        if (/^(debt\.|expense\.|procurement\.)/.test(operation.type) && !(operation.type.startsWith('procurement.') && result?.order)) await setRecordSyncStatus(operation, 'Synced')
+        if (/^(store\.receipt\.|transfer\.|sale\.|debt\.create|stock\.|pending-order\.|procurement\.)/.test(operation.type)) inventoryOperations.push(operation)
         if (operation.type === 'debt.create' && operation.recordId !== undefined && result && typeof result.id === 'number') {
           for (const dependent of operationsToSync) {
             const dependencies = dependent.dependsOn ? Array.isArray(dependent.dependsOn) ? dependent.dependsOn : [dependent.dependsOn] : []
@@ -314,7 +332,7 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
       } catch (error) {
         const failed = { ...operation, status: 'failed' as const, error: error instanceof Error ? error.message : 'Network request failed' }
         await updateQueuedOperation(failed)
-        if (operation.type.startsWith('debt.')) await setRecordSyncStatus(operation, 'Sync Failed')
+        if (/^(debt\.|expense\.|procurement\.|pending-order\.payment)/.test(operation.type)) await setRecordSyncStatus(operation, 'Sync Failed')
         outcomes.push({ id: operation.id, ok: false, message: failed.error! })
       }
       setResults([...outcomes])
@@ -379,7 +397,7 @@ export function SyncCenter({ currency, visible = true, accountKey, isAdmin }: { 
         <button className="primary-button" disabled={!online || !pending.length || running} onClick={() => setConfirm(true)}><RefreshCw /> Review and synchronize</button>
       </div>
       {accountReviewOperations.length > 0 && <p className="sync-progress" role="status">
-        {accountReviewOperations.length} notification operation(s) are held for account review. They will not sync under this account because their owner does not match.
+        {accountReviewOperations.length} user-owned operation(s) are held for account review. They will only sync while the creating account is signed in.
       </p>}
       {progress && <p className="sync-progress" role="status">{progress}</p>}
       <div className={`table-wrap record-list-scroll record-scroll-30 sync-operations-scroll${filteredOperations.length > 30 ? ' is-scrollable' : ''}`}>

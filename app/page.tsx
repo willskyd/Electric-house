@@ -48,8 +48,9 @@ import { TransfersSection } from '../components/dashboard/sections/TransfersSect
 import { useStoreTransfersPrototype } from '../components/dashboard/useStoreTransfersPrototype'
 import { PosCart } from '../components/dashboard/PosCart'
 import { ReturnsSection } from '../components/dashboard/sections/ReturnsSection'
-import { PendingOrdersSection } from '../components/dashboard/sections/PendingOrdersSection'
 import { SyncCenter } from '../components/dashboard/sections/SyncCenter'
+import { ExpensesSection } from '../components/dashboard/sections/ExpensesSection'
+import { ProcurementWorkspace } from '../components/dashboard/sections/ProcurementWorkspace'
 import { UserManagementSection } from '../components/dashboard/sections/UserManagementSection'
 import { SearchableProductSelect } from '../components/dashboard/SearchableProductSelect'
 import { canAccessSection } from '../components/dashboard/permissions'
@@ -139,7 +140,11 @@ function filterKnownDemoRows<T>(collection: string, rows: T[]): T[] {
         row.date === 'Oct 30, 2026, 4:20 PM'
       )
     }
-    if (collection === 'activities') {
+    if (collection === 'activities' || collection.startsWith('activities:')) {
+      if (typeof row.time === 'string' && /^Jun(?:e)?\b/i.test(row.time.trim())) {
+        return false
+      }
+
       return !knownDemoActivities.some((fixture) =>
         row.id === fixture.id &&
         row.text === fixture.text &&
@@ -912,7 +917,7 @@ const formatCurrency = (amount: number) => {
     setDebtSaving(true)
     const form = new FormData(e.currentTarget)
     const customer = String(form.get('customer') || '').trim()
-    let lines: Array<{ productId: number; quantity: number }>
+    let lines: Array<{ productId: number; quantity: number; unitPriceMinor: number }>
     try { lines = JSON.parse(String(form.get('lines') || '[]')) } catch { lines = [] }
     const idempotencyKey = String(form.get('idempotencyKey') || '') || crypto.randomUUID()
 
@@ -930,7 +935,9 @@ const formatCurrency = (amount: number) => {
       const localItems = lines.map((line) => {
         const product = products.find((candidate) => candidate.id === line.productId)
         if (!product || !Number.isFinite(product.price) || product.price < 0) throw new Error(`Product ${line.productId} is missing a valid cached price.`)
-        return { name: product.name, productId: product.id, sku: product.sku || product.model || '', quantity: line.quantity, unitPrice: product.price, stockUnits: product.stock, price: Number((product.price * line.quantity).toFixed(2)) }
+        if (!Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) throw new Error(`Debt row for ${product.name} has an invalid quantity or agreed price.`)
+        const unitPrice = line.unitPriceMinor / 100
+        return { name: product.name, productId: product.id, sku: product.sku || product.model || '', quantity: line.quantity, unitPrice, unitPriceMinor: line.unitPriceMinor, stockUnits: product.stock, price: Number(((line.unitPriceMinor * line.quantity) / 100).toFixed(2)) }
       })
       const localDebt: Debt & { syncStatus: string } = {
         id: `offline-${idempotencyKey}`, customer, invoice, items: localItems,
@@ -1072,7 +1079,7 @@ const formatCurrency = (amount: number) => {
   }
 }
 
-  const sectionHeading = section === 'New Stocks' ? 'Reserve' : section
+  const sectionHeading = section === 'New Stocks' ? 'Reserve' : section === 'Pending' ? 'Procurement' : section
 
   return (
     <div className={dark ? 'app-shell dark' : 'app-shell'}>
@@ -1110,13 +1117,16 @@ const formatCurrency = (amount: number) => {
               <div className="eyebrow">{section === 'Overview' ? 'Electric house workspace' : 'Workspace'}</div>
               <h1>{sectionHeading}</h1>
               <p>
-                {section === 'Overview' ? 'A clear view of your market, stock, and customer accounts.' : section === 'Debt' ? 'Stay on top of outstanding customer balances.' : section === 'Paid' ? 'A record of completed customer payments.' : section === 'Pending' ? 'Review supplied orders and confirm payment or release reservations.' : section === 'Returns' ? 'Review customer returns, inspection decisions, and refunds.' : section === 'Sync Center' ? 'Review local operations and synchronize only after confirmation.' : section === 'Settings' ? 'Manage workspace preferences and access.' : section === 'Team members' ? 'People with access to this workspace.' : section === 'New Stocks' ? 'Review incoming inventory and recent receipts.' : section === 'Store' ? 'Receive, check, and record deliveries at your main store.' : section === 'Transfers' ? 'Record goods dispatched from the main store to a branch.' : 'Keep an eye on your products and stock levels.'}
+                {section === 'Overview' ? 'A clear view of your market, stock, and customer accounts.' : section === 'Debt' ? 'Stay on top of outstanding customer balances.' : section === 'Paid' ? 'A record of completed customer payments.' : section === 'Pending' ? 'Review customer procurement requests, payments, and stock purchases.' : section === 'Returns' ? 'Review customer returns, inspection decisions, and refunds.' : section === 'Sync Center' ? 'Review local operations and synchronize only after confirmation.' : section === 'Expenses' ? 'Record business spending and review daily totals.' : section === 'Settings' ? 'Manage workspace preferences and access.' : section === 'Team members' ? 'People with access to this workspace.' : section === 'New Stocks' ? 'Review incoming inventory and recent receipts.' : section === 'Store' ? 'Receive, check, and record deliveries at your main store.' : section === 'Transfers' ? 'Record goods dispatched from the main store to a branch.' : 'Keep an eye on your products and stock levels.'}
               </p>
             </div>
             {!['Overview', 'Paid', 'Settings', 'Team members', 'Inbox', 'Store', 'Transfers', 'Pending', 'Returns', 'Sync Center'].includes(section) && !(section === 'Stocks' && authenticatedUser?.role === 'salesperson') && (
-              <button className="primary-button" onClick={() => setModal(section === 'Debt' ? 'debt' : section === 'New Stocks' ? 'receipt' : 'product')}>
+              <button className="primary-button" onClick={() => {
+                if (section === 'Expenses') window.dispatchEvent(new Event('electric-house-open-expense'))
+                else setModal(section === 'Debt' ? 'debt' : section === 'New Stocks' ? 'receipt' : 'product')
+              }}>
                 <Plus />
-                {section === 'Debt' ? 'Add debt' : section === 'New Stocks' ? 'Record reserve stock' : 'Add product'}
+                {section === 'Debt' ? 'Add debt' : section === 'Expenses' ? 'Add Expense' : section === 'New Stocks' ? 'Record reserve stock' : 'Add product'}
               </button>
             )}
           </div>}
@@ -1125,20 +1135,24 @@ const formatCurrency = (amount: number) => {
               <OverviewSection outstanding={outstanding} salesMinor={overviewSalesMinor} currency={settings.currency} productCount={products.length} receiptCount={receipts.length} onGo={go} />
               )}
               
-          {section === 'Pending' && <PendingOrdersSection
+          {section === 'Pending' && <ProcurementWorkspace
             orders={pendingOrders}
             setOrders={setPendingOrders}
             setProducts={setProducts}
+            products={products}
             currency={settings.currency}
             workspace={settings.workspace}
+            user={authenticatedUser}
             onPrint={async (sale) => { if (pendingPrinter.current) await pendingPrinter.current(sale); else setToast('Receipt printer is not ready yet') }}
             onActivity={(text, detail) => { void notify(text, detail, true, { type: 'system' }) }}
+            onInventoryChanged={async () => { try { await refreshProducts() } catch (error) { console.warn('Procurement completed but inventory refresh failed:', error) } }}
           />}
 
           {section === 'Returns' && <ReturnsSection currency={settings.currency} onInventoryChanged={async () => { try { await refreshProducts() } catch (error) { console.warn('Return saved but inventory refresh failed:', error) } }} />}
+          {section === 'Expenses' && authenticatedUser && <ExpensesSection currency={settings.currency} user={authenticatedUser} />}
           <SyncCenter currency={settings.currency} visible={section === 'Sync Center'} accountKey={activityOwnerKey} isAdmin={authenticatedUser?.role === 'admin'} />
 
-          <PosCart active={section === 'POS'} products={products} user={authenticatedUser} productsLoading={productsLoading} productsError={productsError} currency={settings.currency} workspace={settings.workspace} lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)} onLocalSale={(stockUpdates) => setProducts(stockUpdates)} onRefreshProducts={refreshPosProducts} onOpen={() => go('POS')} onOrderCreated={(order) => { setPendingOrders((current) => [order, ...current.filter((item) => item.id !== order.id)]); void notify('New pending order', `${order.reference} · ${order.customerName || 'Walk-in customer'} · ${money(order.totalMinor / 100, settings.currency)}`, true, { type: 'system' }) }} onRegisterPrint={(print) => { pendingPrinter.current = print }} />
+          <PosCart active={section === 'POS'} products={products} user={authenticatedUser} productsLoading={productsLoading} productsError={productsError} currency={settings.currency} workspace={settings.workspace} lowStockThreshold={Math.max(0, Number(settings.lowStockThreshold) || 0)} onLocalSale={(stockUpdates) => setProducts(stockUpdates)} onRefreshProducts={refreshPosProducts} onOpen={() => go('POS')} onOrderCreated={(order) => { setPendingOrders((current) => [order, ...current.filter((item) => item.id !== order.id)]); void notify('New procurement request', `${order.reference} · ${order.customerName || 'Customer'} · ${money((order.amountMinor ?? 0) / 100, settings.currency)}`, true, { type: 'system' }) }} onRegisterPrint={(print) => { pendingPrinter.current = print }} />
 
           {section === 'Stocks' && (
             <>
@@ -1531,6 +1545,7 @@ const formatCurrency = (amount: number) => {
           type={modal}
           saving={modal === 'debt' ? debtSaving : productSaving}
           products={products}
+          currency={settings.currency}
           onClose={() => setModal(null)}
            onSubmit={
               modal === 'product'
@@ -2483,24 +2498,27 @@ function DebtDetail({
 }
 
 
-function DebtComposer({ onClose, onSubmit, products, saving = false }: {
+function DebtComposer({ onClose, onSubmit, products, currency, saving = false }: {
   onClose: () => void
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
   products: Product[]
+  currency: string
   saving?: boolean
 }) {
   const [customer, setCustomer] = useState('')
   const [selectedProduct, setSelectedProduct] = useState('')
   const [quantity, setQuantity] = useState('1')
-  const [lines, setLines] = useState<Array<{ productId: number; quantity: number }>>([])
+  const [lines, setLines] = useState<Array<{ productId: number; quantity: number; unitPriceMinor: number }>>([])
   const [editing, setEditing] = useState<number | null>(null)
   const [editQuantity, setEditQuantity] = useState('')
+  const [editUnitPrice, setEditUnitPrice] = useState('')
   const [error, setError] = useState('')
   const idempotencyRef = useRef<HTMLInputElement>(null)
 
+  const currencySymbol = ({ NGN: '₦', USD: '$', EUR: '€', GBP: '£' } as Record<string, string>)[currency] || '₦'
   const productFor = (id: number) => products.find((product) => product.id === id)
   const availableProducts = products.filter((product) => product.stock - Number(product.reservedStock ?? 0) > 0)
-  const totalMinor = lines.reduce((sum, line) => sum + Math.round((productFor(line.productId)?.price ?? 0) * 100) * line.quantity, 0)
+  const totalMinor = lines.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0)
   const canSubmit = customer.trim().length > 0 && lines.length > 0 && totalMinor > 0 && !saving
   const resetKey = () => { if (idempotencyRef.current) idempotencyRef.current.value = '' }
   const addItem = () => {
@@ -2513,15 +2531,21 @@ function DebtComposer({ onClose, onSubmit, products, saving = false }: {
       setError(!product ? 'Choose a valid product.' : available <= 0 ? 'There is no available stock for this product.' : `Enter a whole quantity within ${available} available units.`)
       return
     }
-    setLines((current) => existing ? current.map((line) => line.productId === productId ? { ...line, quantity: requested + line.quantity } : line) : [...current, { productId, quantity: requested }])
+    setLines((current) => existing ? current.map((line) => line.productId === productId ? { ...line, quantity: requested + line.quantity } : line) : [...current, { productId, quantity: requested, unitPriceMinor: Math.round(product.price * 100) }])
     setError(''); setSelectedProduct(''); setQuantity('1'); resetKey()
   }
   const saveEdit = (productId: number) => {
     const product = productFor(productId)
     const nextQuantity = Number(editQuantity)
     const available = product ? Math.max(0, product.stock - Number(product.reservedStock ?? 0)) : 0
+    const parsedPrice = Number(editUnitPrice)
+    const nextUnitPriceMinor = Math.round(parsedPrice * 100)
     if (!product || !Number.isSafeInteger(nextQuantity) || nextQuantity < 1 || nextQuantity > available) { setError(`Enter a whole quantity from 1 to ${available}.`); return }
-    setLines((current) => current.map((line) => line.productId === productId ? { ...line, quantity: nextQuantity } : line))
+    if (!editUnitPrice.trim() || !Number.isFinite(parsedPrice) || parsedPrice < 0 || !Number.isSafeInteger(nextUnitPriceMinor) || Math.abs(parsedPrice * 100 - nextUnitPriceMinor) > 0.000001) {
+      setError('Enter a valid unit price with no more than 2 decimal places.')
+      return
+    }
+    setLines((current) => current.map((line) => line.productId === productId ? { ...line, quantity: nextQuantity, unitPriceMinor: nextUnitPriceMinor } : line))
     setEditing(null); setError(''); resetKey()
   }
 
@@ -2556,7 +2580,7 @@ function DebtComposer({ onClose, onSubmit, products, saving = false }: {
           <button type="button" className="secondary-button" onClick={addItem}><Plus size={16} /> Add item</button>
         </section>
         <section className="debt-items-bought"><div className="debt-items-heading"><h3>Items Bought</h3><span>{lines.length} item{lines.length === 1 ? '' : 's'}</span></div>
-          <div className="debt-items-list">{lines.length ? lines.map((line) => { const product = productFor(line.productId); if (!product) return null; const available = product.stock - Number(product.reservedStock ?? 0); return <article className="debt-item-row" key={line.productId}><div><b>{product.name}</b><small>Qty {line.quantity} · Unit {money(product.price)} · Total {money(product.price * line.quantity)}</small>{editing === line.productId && <div className="debt-item-edit"><span>Available: {available}</span><input type="number" min="1" max={available} step="1" value={editQuantity} onChange={(event) => setEditQuantity(event.target.value)} aria-label={`New quantity for ${product.name}`} /><button type="button" className="secondary-button" onClick={() => saveEdit(line.productId)}>Save</button></div>}</div><div className="debt-item-actions"><button type="button" className="pos-icon-action" aria-label={`Edit ${product.name}`} onClick={() => { setEditing(line.productId); setEditQuantity(String(line.quantity)); setError('') }}><Pencil size={16} /></button><button type="button" className="pos-icon-action" aria-label={`Remove ${product.name}`} onClick={() => { setLines((current) => current.filter((item) => item.productId !== line.productId)); resetKey() }}><Trash2 size={16} /></button></div></article> }) : <p className="debt-items-empty">Choose stock products and add them here.</p>}</div>
+          <div className="debt-items-list">{lines.length ? lines.map((line) => { const product = productFor(line.productId); if (!product) return null; const available = product.stock - Number(product.reservedStock ?? 0); return <article className="debt-item-row" key={line.productId}><div><b>{product.name}</b><small>Qty {line.quantity} · Unit {money(line.unitPriceMinor / 100)} · Total {money((line.unitPriceMinor * line.quantity) / 100)}</small>{editing === line.productId && <div className="debt-item-edit"><span>Available: {available}</span><input type="number" min="1" max={available} step="1" value={editQuantity} onChange={(event) => setEditQuantity(event.target.value)} aria-label={`New quantity for ${product.name}`} /><div className="pos-unit-price"><span>{currencySymbol}</span><input type="number" min="0" step="0.01" value={editUnitPrice} onChange={(event) => setEditUnitPrice(event.target.value)} aria-label={`Agreed unit price for ${product.name}`} /></div><button type="button" className="secondary-button" onClick={() => saveEdit(line.productId)}>Save</button></div>}</div><div className="debt-item-actions"><button type="button" className="pos-icon-action" aria-label={`Edit ${product.name}`} onClick={() => { setEditing(line.productId); setEditQuantity(String(line.quantity)); setEditUnitPrice((line.unitPriceMinor / 100).toFixed(2)); setError('') }}><Pencil size={16} /></button><button type="button" className="pos-icon-action" aria-label={`Remove ${product.name}`} onClick={() => { setLines((current) => current.filter((item) => item.productId !== line.productId)); resetKey() }}><Trash2 size={16} /></button></div></article> }) : <p className="debt-items-empty">Choose stock products and add them here.</p>}</div>
         </section>
         <div className="debt-total" style={{ padding: '12px 14px', margin: 0, border: '1px solid var(--line)', borderRadius: 9, background: 'var(--soft)', color: 'var(--fg)' }}><span style={{ color: 'var(--muted)', textTransform: 'none', letterSpacing: 'normal' }}>Total debt</span><strong style={{ margin: 0, color: 'var(--fg)', fontSize: 17, fontWeight: 700 }}>{money(totalMinor / 100)}</strong></div>
         {error && <p className="field-error" role="alert">{error}</p>}
@@ -2571,7 +2595,7 @@ function DebtComposer({ onClose, onSubmit, products, saving = false }: {
   </div>
 }
 
-function RecordModal({ type, onClose, onSubmit, products = [], saving = false }: { type: 'product' | 'debt' | 'receipt' | 'login' | 'detail'; onClose: () => void; onSubmit: (e: React.FormEvent<HTMLFormElement>) => void; products?: Product[]; saving?: boolean }) {  if (type === 'debt') return <DebtComposer onClose={onClose} onSubmit={onSubmit} products={products} saving={saving} />
+function RecordModal({ type, onClose, onSubmit, products = [], currency = 'NGN', saving = false }: { type: 'product' | 'debt' | 'receipt' | 'login' | 'detail'; onClose: () => void; onSubmit: (e: React.FormEvent<HTMLFormElement>) => void; products?: Product[]; currency?: string; saving?: boolean }) {  if (type === 'debt') return <DebtComposer onClose={onClose} onSubmit={onSubmit} products={products} currency={currency} saving={saving} />
   return <div className="modal-backdrop" onMouseDown={(e) => e.currentTarget === e.target && onClose()}>
     <div className="modal">
       <div className="modal-header"><div><div className="eyebrow">Workspace action</div><h2>{type === 'product' ? 'Add new product' : type === 'receipt' ? 'Record stock receipt' : 'Workspace action'}</h2></div><button className="icon-button" onClick={onClose}><X /></button></div>

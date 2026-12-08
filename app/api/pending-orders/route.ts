@@ -7,11 +7,37 @@ import { ensureCollections, InventoryError, INVENTORY_DB, isTransactionUnavailab
 
 const COLLECTION = 'pendingOrders'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-type OrderDoc = Document & { _id: string; id: string; requestHash: string; status: 'Pending' | 'Accepted' | 'Rejected'; items: Array<{ productId: number; name: string; sku: string; barcode: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }> }
+type OrderDoc = Document & { _id: string; id: string; requestHash: string; status: 'Pending' | 'Accepted' | 'Rejected'; amountMinor?: number; totalMinor?: number; subtotalMinor?: number; totalPaidMinor?: number; outstandingMinor?: number; payments?: Array<{ id: string; amountMinor: number; createdAt: Date | string; createdByUserId?: string; createdByEmail: string; createdByRole: string }>; items: Array<{ productId: number; name: string; sku: string; barcode: string; quantity: number; unitPriceMinor: number; lineTotalMinor: number }> }
+
+function resolveOrderAmountMinor(order: OrderDoc): number | null {
+  if (Number.isSafeInteger(order.amountMinor) && Number(order.amountMinor) > 0) return Number(order.amountMinor)
+  if (!Array.isArray(order.items) || order.items.length === 0) return null
+
+  let total = 0
+  for (const line of order.items) {
+    if (
+      !Number.isFinite(line.quantity) || line.quantity <= 0 ||
+      !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 ||
+      !Number.isSafeInteger(line.lineTotalMinor) || line.lineTotalMinor < 0 ||
+      Math.round(line.unitPriceMinor * line.quantity) !== line.lineTotalMinor
+    ) return null
+    total += line.lineTotalMinor
+    if (!Number.isSafeInteger(total)) return null
+  }
+
+  if (total <= 0) return null
+  if (Number.isSafeInteger(order.totalMinor) && order.totalMinor !== total) return null
+  if (Number.isSafeInteger(order.subtotalMinor) && order.subtotalMinor !== total) return null
+  return total
+}
 
 function publicOrder(value: OrderDoc) {
   const { _id, requestHash, appliedOperations, ...order } = value
-  return order
+  const payments = Array.isArray(order.payments) ? order.payments.map((payment) => {
+    const { _id: _paymentId, requestHash: _paymentHash, ...publicPayment } = payment as any
+    return publicPayment
+  }) : order.payments
+  return { ...order, ...(payments ? { payments } : {}) }
 }
 
 function parseItems(value: unknown): {
@@ -114,12 +140,15 @@ export async function POST(request: Request) {
     if (typeof operationId !== 'string' || !UUID.test(operationId)) throw new InventoryError('A valid pending order operation ID is required')
     const customerName = typeof input.customerName === 'string' ? input.customerName.trim() : ''
     const customerPhone = typeof input.customerPhone === 'string' ? input.customerPhone.trim() : ''
+    if (!customerName || !customerPhone) throw new InventoryError('Name and phone number are required')
     if (customerName.length > 160 || customerPhone.length > 40) throw new InventoryError('Customer details exceed the allowed length')
+    const initialPaymentMinor = input.initialPaymentMinor ?? input.amountMinor
+    if (!Number.isSafeInteger(initialPaymentMinor) || Number(initialPaymentMinor) <= 0) throw new InventoryError('Initial payment must be greater than zero')
     const requestedItems = parseItems(input.items)
-    const hash = createHash('sha256').update(JSON.stringify({ customerName, customerPhone, requestedItems })).digest('hex')
+    const hash = createHash('sha256').update(JSON.stringify({ customerName, customerPhone, initialPaymentMinor, requestedItems })).digest('hex')
     const client = await clientPromise()
     const db = client.db(INVENTORY_DB)
-    await ensureCollections(db, [COLLECTION, MOVEMENT_COLLECTION])
+    await ensureCollections(db, [COLLECTION, MOVEMENT_COLLECTION, 'pendingOrderPayments'])
     const session = client.startSession()
     let saved: OrderDoc | null = null
     let replayed = false
@@ -150,9 +179,57 @@ export async function POST(request: Request) {
           await recordStockMovement(db, session, { id: `pending-order:${operationId}:reserve:${requested.productId}`, productId: requested.productId, delta: 0, type: 'pending-order-reserve', sourceId: operationId, at: new Date(now), description: `Reserved ${requested.quantity} units for pending order ${operationId}` })
         }
         const subtotalMinor = lines.reduce((sum, line) => sum + line.lineTotalMinor, 0)
-        if (!Number.isSafeInteger(subtotalMinor)) throw new InventoryError('Pending order total exceeds the supported amount')
+        if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor <= 0) throw new InventoryError('Pending order total exceeds the supported amount')
+        if (Number(initialPaymentMinor) > subtotalMinor) throw new InventoryError('Initial payment cannot exceed the total procurement amount')
         const reference = `PO-${now.slice(0, 10).replaceAll('-', '')}-${operationId.slice(0, 8).toUpperCase()}`
-        saved = { _id: operationId, id: operationId, requestHash: hash, reference, status: 'Pending', customerName, customerPhone, createdAt: now, items: lines, subtotalMinor, totalMinor: subtotalMinor, history: [{ at: now, actor: 'Workspace user', event: 'Order submitted' }] } as OrderDoc
+        const paymentHash = createHash('sha256').update(JSON.stringify({ orderId: operationId, amountMinor: initialPaymentMinor })).digest('hex')
+        const payment = {
+          _id: operationId,
+          id: operationId,
+          orderId: operationId,
+          amountMinor: Number(initialPaymentMinor),
+          createdAt: new Date(now),
+          createdByUserId: authSession.source === 'staff' ? authSession.userId : 'env-admin',
+          createdByEmail: authSession.email,
+          createdByRole: authSession.role,
+          workspaceId: 'electric-house',
+          requestHash: paymentHash,
+        }
+        await db.collection<Document & { _id: string }>('pendingOrderPayments').insertOne(payment, { session })
+        saved = {
+          _id: operationId,
+          id: operationId,
+          requestHash: hash,
+          reference,
+          status: 'Pending',
+          customerName,
+          customerPhone,
+          amountMinor: subtotalMinor,
+          totalPaidMinor: Number(initialPaymentMinor),
+          outstandingMinor: subtotalMinor - Number(initialPaymentMinor),
+          paymentStatus: Number(initialPaymentMinor) === subtotalMinor ? 'Paid' : 'Partially paid',
+          payments: [{
+            id: operationId,
+            amountMinor: Number(initialPaymentMinor),
+            createdAt: new Date(now),
+            createdByUserId: payment.createdByUserId,
+            createdByEmail: authSession.email,
+            createdByRole: authSession.role,
+          }],
+          workspaceId: 'electric-house',
+          createdByUserId: payment.createdByUserId,
+          createdByEmail: authSession.email,
+          createdByRole: authSession.role,
+          createdAt: now,
+          items: lines,
+          subtotalMinor,
+          totalMinor: subtotalMinor,
+          history: [
+            { at: now, actor: authSession.email, event: 'Procurement request submitted' },
+            { at: now, actor: authSession.email, event: 'Initial payment recorded', detail: `${(Number(initialPaymentMinor) / 100).toFixed(2)}` },
+          ],
+          revision: 1,
+        } as OrderDoc
         await orders.insertOne(saved, { session })
       }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } })
     } finally { await session.endSession() }
@@ -181,9 +258,12 @@ export async function PATCH(request: Request) {
     const action = input.action
     const requestedSaleId = input.saleId
     const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 500) : ''
-    if (typeof orderId !== 'string' || !UUID.test(orderId) || typeof operationId !== 'string' || !UUID.test(operationId) || !['accept', 'reject'].includes(String(action))) throw new InventoryError('Order action details are invalid')
+    if (typeof orderId !== 'string' || !UUID.test(orderId) || typeof operationId !== 'string' || !UUID.test(operationId) || !['accept', 'reject', 'reconcile-amount'].includes(String(action))) throw new InventoryError('Order action details are invalid')
+    const amountMinor = input.amountMinor
+    if (action === 'reconcile-amount' && (!hasRole(authSession, ['admin', 'manager']) || !Number.isSafeInteger(amountMinor) || Number(amountMinor) <= 0 || !reason)) throw new InventoryError('Amount reconciliation requires an authorized user, a positive amount, and a reason', 400)
+    const reconciledAmountMinor = Number(amountMinor)
     if (action === 'accept' && requestedSaleId !== undefined && (typeof requestedSaleId !== 'string' || !UUID.test(requestedSaleId))) throw new InventoryError('A valid sale ID is required')
-    const hash = createHash('sha256').update(JSON.stringify(requestedSaleId ? { action, reason, saleId: requestedSaleId } : { action, reason })).digest('hex')
+    const hash = createHash('sha256').update(JSON.stringify(requestedSaleId ? { action, reason, saleId: requestedSaleId } : action === 'reconcile-amount' ? { action, reason, amountMinor } : { action, reason })).digest('hex')
     const client = await clientPromise()
     const db = client.db(INVENTORY_DB)
     await ensureCollections(db, [COLLECTION, 'sales', MOVEMENT_COLLECTION])
@@ -204,12 +284,29 @@ export async function PATCH(request: Request) {
           return
         }
         if (order.status !== 'Pending') throw new InventoryError(`This order is already ${order.status.toLowerCase()}`, 409)
+        if (action === 'reconcile-amount') {
+          if (resolveOrderAmountMinor(order) !== null) throw new InventoryError('This request already has a recoverable amount from its saved items', 409)
+          if ((order.payments ?? []).some((payment) => Number.isSafeInteger(payment.amountMinor) && payment.amountMinor > 0)) throw new InventoryError('A request with payments cannot be reconciled through this workflow', 409)
+          const now = new Date()
+          const history = [...((order as any).history ?? []), { at: now.toISOString(), actor: authSession.email, event: 'Legacy procurement amount reconciled', detail: `${(reconciledAmountMinor / 100).toFixed(2)} · ${reason}` }]
+          const appliedOperations = [...((order as any).appliedOperations ?? []), { id: operationId, hash }]
+          const updated = await orders.findOneAndUpdate({ _id: orderId, status: 'Pending', $or: [{ amountMinor: { $exists: false } }, { amountMinor: { $type: 'null' } }] }, { $set: { amountMinor: reconciledAmountMinor, totalPaidMinor: 0, outstandingMinor: reconciledAmountMinor, paymentStatus: 'Unpaid', history, appliedOperations, amountReconciliation: { amountMinor: reconciledAmountMinor, reason, at: now, userId: authSession.source === 'staff' ? authSession.userId : 'env-admin', email: authSession.email, role: authSession.role }, updatedAt: now.toISOString() }, $inc: { revision: 1 } }, { returnDocument: 'after', session })
+          const updatedOrder = (updated as any)?.value ?? updated
+          if (!updatedOrder) throw new InventoryError('Request changed during reconciliation. Reload and try again', 409)
+          const inventory = await db.collection('products').find({ id: { $in: order.items.map((item) => item.productId) } }, { session }).toArray()
+          response = { order: updatedOrder as OrderDoc, inventory }
+          return
+        }
         const history = [...((order as any).history ?? [])]
         const now = new Date()
         const products = db.collection<any>('products')
         const inventory: Record<string, unknown>[] = []
         let sale: Record<string, unknown> | undefined
         if (action === 'accept') {
+          const orderAmountMinor = resolveOrderAmountMinor(order)
+          if (orderAmountMinor === null) throw new InventoryError('This legacy request has no reliable saved amount. Reconcile its amount before accepting it', 409)
+          const confirmedPaidMinor = (order.payments ?? []).filter((payment) => payment && Number.isSafeInteger(payment.amountMinor) && payment.amountMinor > 0 && !('voided' in payment && payment.voided === true)).reduce((sum, payment) => sum + payment.amountMinor, 0)
+          if (confirmedPaidMinor !== orderAmountMinor) throw new InventoryError('The request must be paid in full before acceptance', 409)
           const saleId = typeof requestedSaleId === 'string' ? requestedSaleId : order.id
           const threshold = await readLowStockThreshold(db, session)
           for (const line of order.items) {
@@ -232,7 +329,7 @@ export async function PATCH(request: Request) {
           const receiptNumber = `MM-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${saleId.toUpperCase()}`
           sale = { _id: saleId, id: saleId, receiptNumber, businessName, currency, createdAt: now, items, subtotalMinor: totalMinor, discountMinor: 0, taxMinor: 0, totalMinor, payment: { method: 'cash', status: 'paid', amountTenderedMinor: totalMinor, changeMinor: 0 }, customerName: order.customerName, customerPhone: order.customerPhone, pendingOrderId: order.id, pendingOrderReference: order.reference }
           await db.collection('sales').insertOne(sale, { session })
-          history.push({ at: now.toISOString(), actor: 'Workspace user', event: 'Order accepted and payment confirmed', detail: `Sale finalized as receipt ${sale.receiptNumber}` })
+          history.push({ at: now.toISOString(), actor: authSession.email, event: 'Procurement request accepted', detail: `Sale finalized as receipt ${sale.receiptNumber}` })
         } else {
           for (const line of order.items) {
             const product = await products.findOne({ id: line.productId }, { session })
@@ -242,12 +339,13 @@ export async function PATCH(request: Request) {
             await recordStockMovement(db, session, { id: `pending-order:${order.id}:reject:${operationId}:${line.productId}`, productId: line.productId, delta: 0, type: 'pending-order-release', sourceId: order.id, at: now, description: `Rejected ${order.reference}; released ${line.quantity} reserved units${reason ? ` · ${reason}` : ''}` })
             inventory.push({ ...product, reservedStock: Number(product.reservedStock ?? 0) - line.quantity })
           }
-          history.push({ at: now.toISOString(), actor: 'Workspace user', event: 'Order rejected', ...(reason ? { detail: reason } : {}) })
+          history.push({ at: now.toISOString(), actor: authSession.email, event: 'Procurement request rejected', ...(reason ? { detail: reason } : {}) })
         }
         const nextStatus = action === 'accept' ? 'Accepted' : 'Rejected'
         const appliedOperations = [...((order as any).appliedOperations ?? []), { id: operationId, hash }]
-        const set: Record<string, unknown> = { status: nextStatus, history, appliedOperations, updatedAt: now.toISOString(), ...(action === 'accept' ? { saleId: sale?.id } : { rejectionReason: reason }) }
-        const updated = await orders.findOneAndUpdate({ _id: orderId, status: 'Pending', appliedOperations: { $ne: operationId } }, { $set: set }, { returnDocument: 'after' })
+        const totalPaidMinor = (order.payments ?? []).reduce((sum, payment) => sum + (Number.isSafeInteger(payment.amountMinor) && payment.amountMinor > 0 ? payment.amountMinor : 0), 0)
+        const set: Record<string, unknown> = { status: nextStatus, history, appliedOperations, updatedAt: now.toISOString(), ...(action === 'accept' ? { amountMinor: resolveOrderAmountMinor(order), saleId: sale?.id, acceptedAt: now, acceptedByUserId: authSession.source === 'staff' ? authSession.userId : 'env-admin', acceptedByRole: authSession.role } : { rejectionReason: reason, rejectedAt: now, rejectedByUserId: authSession.source === 'staff' ? authSession.userId : 'env-admin', rejectedByEmail: authSession.email, rejectedByRole: authSession.role, settlementStatus: totalPaidMinor > 0 ? 'Refund review required' : 'No funds collected' }) }
+        const updated = await orders.findOneAndUpdate({ _id: orderId, status: 'Pending', appliedOperations: { $ne: operationId } }, { $set: set }, { returnDocument: 'after', session })
         const updatedOrder = (updated as any)?.value ?? updated
         if (!updatedOrder) throw new InventoryError('Order status changed during this action', 409)
         response = { order: updatedOrder as OrderDoc, ...(sale ? { sale } : {}), inventory }

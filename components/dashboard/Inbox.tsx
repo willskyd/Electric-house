@@ -1,7 +1,7 @@
 import type { Activity } from './types'
 import type { Dispatch, SetStateAction } from 'react'
 import { useMemo, useState } from 'react'
-import { money } from './utils'
+import { money, sortActivitiesNewestFirst } from './utils'
 import { FiCheck, FiClock } from 'react-icons/fi'
 import { saveLocalRecordAndOperation, shouldAttemptServerRequest, writeLocalRecord } from '@/lib/offline-queue'
 
@@ -95,8 +95,9 @@ export function Inbox({
     }
   }
 
-  const latestActivities = activities.slice(0, 10)
-const olderActivities = activities.slice(10)
+  const sortedActivities = sortActivitiesNewestFirst(activities)
+  const latestActivities = sortedActivities.slice(0, 10)
+  const olderActivities = sortedActivities.slice(10)
 
 const hasActiveFilter =
   search.trim() !== '' ||
@@ -123,7 +124,7 @@ const filteredHistory = useMemo(() => {
   const thirtyDaysAgo = new Date(startOfToday)
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
 
-  return activities.filter((item) => {
+  return sortedActivities.filter((item) => {
     /*
      * Search across all useful activity information.
      */

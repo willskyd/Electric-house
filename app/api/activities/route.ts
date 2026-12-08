@@ -6,6 +6,16 @@ import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "activities";
+const WORKSPACE_ID = "electric-house";
+const ACTIVITY_SCOPE = {
+  $or: [
+    { workspaceId: WORKSPACE_ID },
+    {
+      workspaceId: { $exists: false },
+      time: { $not: /^Jun(?:e)?\b/i },
+    },
+  ],
+};
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -26,7 +36,7 @@ export async function GET(request: Request) {
       ? { createdByUserId: authSession.userId }
       : {};
     const activities = await collection
-      .find(ownershipFilter)
+      .find({ $and: [ACTIVITY_SCOPE, ownershipFilter] })
       .sort({ id: -1 })
       .toArray();
 
@@ -121,6 +131,7 @@ export async function POST(request: Request) {
       text,
       ...(detail ? { detail } : {}),
       time,
+      workspaceId: WORKSPACE_ID,
       read: false,
       createdByEmail: authSession.email,
       createdByRole: authSession.role,

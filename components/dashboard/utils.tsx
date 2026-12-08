@@ -1,5 +1,18 @@
 import { ArrowUpRight } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { Activity } from './types'
+
+export const sortActivitiesNewestFirst = (activities: Activity[]): Activity[] =>
+  [...activities].sort((a, b) => {
+    const aTime = Date.parse(a.time)
+    const bTime = Date.parse(b.time)
+    const aValid = Number.isFinite(aTime)
+    const bValid = Number.isFinite(bTime)
+
+    if (aValid && bValid && aTime !== bTime) return bTime - aTime
+    if (aValid !== bValid) return aValid ? -1 : 1
+    return 0
+  })
 
 export const now = () =>
   new Date().toLocaleString('en-US', {

@@ -37,7 +37,6 @@ export function MobileNav({
       icon: GiMoneyStack,
     },
     { label: 'Store', section: 'Store', icon: Boxes },
-    { label: 'Reserve', section: 'New Stocks', icon: ClipboardList },
   ]
 
   const visibleItems = items.filter((item) => canAccessSection(user?.role, item.section as Section))
@@ -45,7 +44,7 @@ export function MobileNav({
   return (
     <nav className="fixed bottom-0 left-0  right-0 z-40 border-t border-slate-200 bg-white/95 px-3 pb-3 pt-2 shadow-[0_-10px_30px_rgba(15,23,42,0.08)] backdrop-blur-md 
     md:hidden dark:border-slate-700 dark:bg-[#163d25]/95">
-      <div className={`mx-auto grid max-w-2xl ${visibleItems.length === 4 ? 'grid-cols-4' : 'grid-cols-6'} items-end gap-1`}>
+      <div className={`mx-auto grid max-w-2xl ${visibleItems.length <= 4 ? 'grid-cols-4' : visibleItems.length === 5 ? 'grid-cols-5' : 'grid-cols-6'} items-end gap-1`}>
         {visibleItems.map((item) => {
           const active = section === item.section
           const Icon = item.icon

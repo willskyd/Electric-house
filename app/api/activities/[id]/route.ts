@@ -6,6 +6,16 @@ import { hasRole, resolveRequestSession } from "@/lib/auth-session";
 
 const DB_NAME = ELECTRIC_HOUSE_DB;
 const COLLECTION = "activities";
+const WORKSPACE_ID = "electric-house";
+const ACTIVITY_SCOPE = {
+  $or: [
+    { workspaceId: WORKSPACE_ID },
+    {
+      workspaceId: { $exists: false },
+      time: { $not: /^Jun(?:e)?\b/i },
+    },
+  ],
+};
 
 export async function PATCH(
   request: Request,
@@ -41,7 +51,7 @@ export async function PATCH(
     const db = client.db(DB_NAME);
     const hash = createHash("sha256").update(JSON.stringify({ read: body.read })).digest("hex");
     const collection = db.collection<any>(COLLECTION);
-    const current = await collection.findOne({ id: activityId });
+    const current = await collection.findOne({ $and: [ACTIVITY_SCOPE, { id: activityId }] });
     if (!current) return NextResponse.json({ message: "Activity not found" }, { status: 404 });
     if (authSession.source === "staff" && current.createdByUserId !== authSession.userId) {
       return NextResponse.json({ message: "You do not have permission to update this activity" }, { status: 403 });
@@ -54,7 +64,7 @@ export async function PATCH(
     }
 
     const result = await collection.updateOne(
-      { id: activityId, appliedOperations: { $ne: body.operationId } },
+      { $and: [ACTIVITY_SCOPE, { id: activityId, appliedOperations: { $ne: body.operationId } }] },
       {
         $set: { read: body.read },
         $push: { appliedOperations: { id: body.operationId, hash } },
@@ -62,7 +72,7 @@ export async function PATCH(
     );
 
     if (result.matchedCount === 0) {
-      const latest = await collection.findOne({ id: activityId });
+      const latest = await collection.findOne({ $and: [ACTIVITY_SCOPE, { id: activityId }] });
       if (!latest) return NextResponse.json({ message: "Activity not found" }, { status: 404 });
       const applied = (latest.appliedOperations ?? []).find((operation: { id: string }) => operation.id === body.operationId);
       if (!applied) return NextResponse.json({ message: "Activity changed while this update was being saved" }, { status: 409 });
@@ -71,7 +81,7 @@ export async function PATCH(
       return NextResponse.json(replayed);
     }
 
-    const updatedActivity = await collection.findOne({ id: activityId });
+    const updatedActivity = await collection.findOne({ $and: [ACTIVITY_SCOPE, { id: activityId }] });
     if (!updatedActivity) return NextResponse.json({ message: "Activity not found" }, { status: 404 });
     const { _id, appliedOperations, ...saved } = updatedActivity;
     return NextResponse.json(saved);

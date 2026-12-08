@@ -81,7 +81,7 @@ function isSale(value: unknown): value is Sale {
     !('taxMinor' in value) || typeof value.taxMinor !== 'number' || !('totalMinor' in value) || typeof value.totalMinor !== 'number' ||
     !('payment' in value) || typeof value.payment !== 'object' || value.payment === null) return false
   const payment = value.payment
-  return 'method' in payment && ['cash', 'transfer', 'cash+transfer'].includes(String(payment.method)) && 'status' in payment && payment.status === 'paid' &&
+  return 'method' in payment && ['cash', 'transfer', 'cash+transfer', 'debt-settlement'].includes(String(payment.method)) && 'status' in payment && payment.status === 'paid' &&
     'amountTenderedMinor' in payment && typeof payment.amountTenderedMinor === 'number' &&
     'changeMinor' in payment && typeof payment.changeMinor === 'number'
 }
@@ -104,6 +104,7 @@ function isSalesPage(value: unknown): value is SalesPage {
 
 type SalesPreset = 'today' | 'yesterday' | 'this-week' | 'last-week' | 'this-month' | 'last-month' | 'custom'
 type UnitsReportPreset = 'today' | 'custom'
+type DailyMoneySummary = { debtSettlementsMinor: number; cashReceivedMinor: number; transferReceivedMinor: number; discountMinor: number; changeMinor: number; totalSalesMinor: number; expensesMinor: number; cashExpensesMinor: number; transferExpensesMinor: number; expectedPhysicalCashMinor: number; confirmedSaleIds?: string[]; confirmedExpenseIds?: string[]; id?: string }
 
 type UnitsReport = {
   items: { productId: number; name: string; quantitySold: number }[]
@@ -200,6 +201,7 @@ export function PosCart({
   const paymentMethodsRef = useRef<HTMLDivElement>(null)
   const [customerName, setCustomerName] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
+  const [supplyAmount, setSupplyAmount] = useState('')
   const customerNameInput = useRef<HTMLInputElement>(null)
   const customerPhoneInput = useRef<HTMLInputElement>(null)
   const [supplyLoading, setSupplyLoading] = useState(false)
@@ -876,7 +878,8 @@ const localLines = request.items.map((item) => {
       const localReceivedMinor = localCashMinor + localTransferMinor
       if (localReceivedMinor < localTotalMinor) throw new Error('Total received is less than the amount due.')
       const paymentMethod = request.cashSelected && request.transferSelected ? 'cash+transfer' : request.transferSelected ? 'transfer' : 'cash'
-      const localSale: Sale = { id: request.idempotencyKey, receiptNumber: `LOCAL-${request.idempotencyKey.slice(0, 8).toUpperCase()}`, businessName: workspace, currency, createdAt: new Date().toISOString(), items: localLines, subtotalMinor: localSubtotalMinor, discountMinor: localDiscountMinor, discountType: request.discountType, discountValue: request.discountValue, taxMinor: 0, totalMinor: localTotalMinor, customerName: request.customerName, customerPhone: request.customerPhone, payment: { method: paymentMethod, status: 'paid', amountTenderedMinor: localReceivedMinor, cashReceivedMinor: localCashMinor, transferReceivedMinor: localTransferMinor, changeMinor: Math.max(0, localReceivedMinor - localTotalMinor) } }
+      const localChangeMinor = Math.max(0, localCashMinor - Math.max(0, localTotalMinor - localTransferMinor))
+      const localSale: Sale = { id: request.idempotencyKey, receiptNumber: `LOCAL-${request.idempotencyKey.slice(0, 8).toUpperCase()}`, businessName: workspace, currency, createdAt: new Date().toISOString(), items: localLines, subtotalMinor: localSubtotalMinor, discountMinor: localDiscountMinor, discountType: request.discountType, discountValue: request.discountValue, taxMinor: 0, totalMinor: localTotalMinor, customerName: request.customerName, customerPhone: request.customerPhone, payment: { method: paymentMethod, status: 'paid', amountTenderedMinor: localReceivedMinor, cashReceivedMinor: localCashMinor, transferReceivedMinor: localTransferMinor, changeMinor: localChangeMinor } }
       const queuedOperations = await listQueuedOperations()
       const productDependencies = queuedOperations.filter((operation) => {
         if (operation.status === 'synchronized') return false
@@ -998,6 +1001,12 @@ const localLines = request.items.map((item) => {
       customerPhoneInput.current?.focus({ preventScroll: true })
       return
     }
+    const expectedAmount = Number(supplyAmount)
+    const amountMinor = Math.round(expectedAmount * 100)
+    if (!Number.isFinite(expectedAmount) || !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || Math.abs(expectedAmount * 100 - amountMinor) > 0.000001) {
+      setMessage('Enter an amount greater than zero with no more than two decimal places.')
+      return
+    }
     const quantitiesValid = !Object.values(quantityDrafts).some((value) => {
       const quantity = Number(value)
       return !value || !Number.isFinite(quantity) || quantity <= 0 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001
@@ -1063,7 +1072,7 @@ const totalMinor = orderItems.reduce(
 
 if (
   !Number.isSafeInteger(totalMinor) ||
-  totalMinor < 0 ||
+  totalMinor <= 0 ||
   orderItems.some(
     (line) =>
       !Number.isSafeInteger(line.unitPriceMinor) ||
@@ -1074,12 +1083,32 @@ if (
   return
 }
 
+if (amountMinor > totalMinor) {
+  setMessage('Initial payment cannot exceed the total procurement amount.')
+  return
+}
+
+const initialPayment = {
+  id,
+  amountMinor,
+  createdAt,
+  createdByUserId: user?.userId ?? 'env-admin',
+  createdByEmail: user?.email ?? 'Current user',
+  createdByRole: user?.role ?? 'admin',
+  syncStatus: 'Pending Sync' as const,
+}
+
 const localOrder: PendingOrder = {
   id,
   reference,
   status: 'Pending',
   customerName: customerName.trim(),
   customerPhone: customerPhone.trim(),
+  amountMinor: totalMinor,
+  totalPaidMinor: amountMinor,
+  outstandingMinor: totalMinor - amountMinor,
+  paymentStatus: amountMinor === totalMinor ? 'Paid' : 'Partially paid',
+  payments: [initialPayment],
   createdAt,
   items: orderItems,
   subtotalMinor: totalMinor,
@@ -1087,8 +1116,8 @@ const localOrder: PendingOrder = {
   history: [
     {
       at: createdAt,
-      actor: 'You (this device)',
-      event: 'Order submitted',
+      actor: user?.email ?? 'You (this device)',
+      event: 'Procurement request submitted',
     },
   ],
   localPending: true,
@@ -1098,9 +1127,11 @@ const payload = {
   operationId: id,
   customerName: localOrder.customerName,
   customerPhone: localOrder.customerPhone,
+  initialPaymentMinor: amountMinor,
+  amountMinor,
   items,
 }
-    supplyLock.current = true; setSupplyLoading(true); setMessage('Saving supply order…')
+    supplyLock.current = true; setSupplyLoading(true); setMessage('Saving procurement request…')
     const saveLocally = async () => {
       const queued = await listQueuedOperations()
       const dependencies = queued.filter((item) => {
@@ -1114,7 +1145,7 @@ const payload = {
         }
         return orderItems.some((line) => affected.has(line.productId))
       }).map((item) => item.id)
-      const stockUpdates = await savePendingOrderAndOperation(localOrder, { id, type: 'pending-order.create', label: `Supply ${reference}`, target: '/api/pending-orders', method: 'POST', payload, ...(dependencies.length ? { dependsOn: dependencies } : {}), recordCollection: 'pendingOrders', recordId: id }, 'reserve', lowStockThreshold)
+      const stockUpdates = await savePendingOrderAndOperation(localOrder, { id, type: 'pending-order.create', label: `Procure ${reference}`, target: '/api/pending-orders', method: 'POST', payload, ...(dependencies.length ? { dependsOn: dependencies } : {}), recordCollection: 'pendingOrders', recordId: id }, 'reserve', lowStockThreshold)
       onLocalSale(stockUpdates as Product[])
       return localOrder
     }
@@ -1142,17 +1173,17 @@ const payload = {
               for (const product of result.inventory) if (product && typeof product.id === 'number') await writeLocalRecord('products', product.id, product, false)
               onLocalSale(result.inventory as Product[])
             }
-          } catch (cacheError) { console.warn('Supply order was saved by the server, but its local cache could not be refreshed:', cacheError) }
-        } else if (response) throw new Error(typeof result?.message === 'string' ? result.message : `Supply order failed (${response.status})`)
+          } catch (cacheError) { console.warn('Procurement request was saved by the server, but its local cache could not be refreshed:', cacheError) }
+        } else if (response) throw new Error(typeof result?.message === 'string' ? result.message : `Procurement request failed (${response.status})`)
         else { saved = await saveLocally(); queued = true }
       } else { saved = await saveLocally(); queued = true }
       onOrderCreated(saved)
       window.dispatchEvent(new Event('electric-house-queue-changed'))
-      updateCart(() => []); setQuantityDrafts({}); setCashTendered(''); setCustomerName(''); setCustomerPhone('')
-      setMessage(queued ? `${reference} saved on this device and is waiting for Sync Now.` : `${reference} saved to Pending Orders.`)
+      updateCart(() => []); setQuantityDrafts({}); setCashTendered(''); setCustomerName(''); setCustomerPhone(''); setSupplyAmount('')
+      setMessage(queued ? `${reference} saved on this device and is waiting for Sync Now.` : `${reference} saved to Procurement.`)
     } catch (cause) {
       console.error('Could not save pending order:', cause)
-      setMessage(cause instanceof Error ? cause.message : 'Supply order could not be saved')
+      setMessage(cause instanceof Error ? cause.message : 'Procurement request could not be saved')
     } finally { supplyLock.current = false; setSupplyLoading(false) }
   }
 
@@ -1263,6 +1294,8 @@ const payload = {
         </button>
       </div>
 
+      {(user?.role === 'admin' || user?.role === 'manager') && <DailyMoneyAnalysis currency={currency} />}
+
       <div className="pos-layout">
         <div className="pos-left-column">
           <section className="panel pos-tools">
@@ -1360,11 +1393,11 @@ const payload = {
             <div className="pos-side-total"><span>Total received</span><b>{moneyMinor(receivedMinor, currency)}</b></div>
             {receivedMinor >= totalMinor ? <div className="pos-change-row"><span>Change</span><b>{moneyMinor(Math.max(0, roundedTenderMinor - totalMinor), currency)}</b></div> : <div className="pos-change-row"><span>Outstanding</span><b>{moneyMinor(Math.max(0, totalMinor - receivedMinor), currency)}</b></div>}
             <p>Receipts print automatically to the connected Bluetooth ESC/POS printer after checkout. You can reprint any saved receipt below.</p>
-            <div className="pos-supply-customer"><label>Customer name *<input ref={customerNameInput} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={160} disabled={cartLocked || supplyLoading} placeholder="Customer or business" required /></label><label>Phone number *<input ref={customerPhoneInput} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} disabled={cartLocked || supplyLoading} placeholder="Phone number" required /></label></div>
+            <div className="pos-supply-customer"><label>Name *<input ref={customerNameInput} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={160} disabled={cartLocked || supplyLoading} placeholder="Customer or supplier" required /></label><label>Phone number *<input ref={customerPhoneInput} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} disabled={cartLocked || supplyLoading} placeholder="Phone number" required /></label><label>Initial payment *<input type="number" min="0.01" step="0.01" value={supplyAmount} onChange={(event) => setSupplyAmount(event.target.value)} disabled={cartLocked || supplyLoading} placeholder="0.00" required /></label></div>
             <button type="button" className="primary-button pos-checkout-button" onClick={submitCheckout} disabled={checkoutDisabled}>
               {checkoutLoading ? 'Processing…' : pending ? 'Retry payment & print' : 'Payment & print'}
             </button>
-            <button type="button" className="primary-button pos-checkout-button pos-supply-button" onClick={() => void submitSupply()} disabled={supplyDisabled}><Clock3 /> {supplyLoading ? 'Saving order…' : 'Supply'}</button>
+            <button type="button" className="primary-button pos-checkout-button pos-supply-button" onClick={() => void submitSupply()} disabled={supplyDisabled}><Clock3 /> {supplyLoading ? 'Saving…' : 'Procure'}</button>
             {pending && !checkoutLoading && <small className="pos-pending-note">The previous request could not be confirmed. Retry it before changing the cart.</small>}
           </section>
 
@@ -1513,7 +1546,7 @@ const payload = {
         {printRequest.sale.discountMinor > 0 && <div className="receipt-total"><span>Discount {printRequest.sale.discountType === 'percentage' ? `(${printRequest.sale.discountValue ?? 0}%)` : printRequest.sale.discountType === 'fixed' ? '(Fixed)' : ''}</span><b>−{moneyMinor(printRequest.sale.discountMinor, printRequest.sale.currency)}</b></div>}
         {printRequest.sale.taxMinor > 0 && <div className="receipt-total"><span>Tax</span><b>{moneyMinor(printRequest.sale.taxMinor, printRequest.sale.currency)}</b></div>}
         <div className="receipt-total receipt-final-total"><span>Total</span><b>{moneyMinor(printRequest.sale.totalMinor, printRequest.sale.currency)}</b></div>
-        <div className="receipt-payment"><span><b>Payment method:</b> {printRequest.sale.payment.method === 'cash+transfer' ? 'Cash + Transfer' : printRequest.sale.payment.method === 'transfer' ? 'Transfer' : 'Cash'} · Paid</span><span><b>Cash received:</b> {moneyMinor(printRequest.sale.payment.cashReceivedMinor ?? (printRequest.sale.payment.method === 'cash' ? printRequest.sale.payment.amountTenderedMinor : 0), printRequest.sale.currency)}</span>{printRequest.sale.payment.method !== 'cash' && <span><b>Transfer received:</b> {moneyMinor(printRequest.sale.payment.transferReceivedMinor ?? 0, printRequest.sale.currency)}</span>}<span><b>Total received:</b> {moneyMinor(printRequest.sale.payment.amountTenderedMinor, printRequest.sale.currency)}</span><span><b>Change:</b> {moneyMinor(printRequest.sale.payment.changeMinor, printRequest.sale.currency)}</span></div>
+        <div className="receipt-payment">{printRequest.sale.payment.method === 'debt-settlement' ? <><span><b>Payment method:</b> Debt settlement · Paid</span><span><b>Amount settled:</b> {moneyMinor(printRequest.sale.payment.amountTenderedMinor, printRequest.sale.currency)}</span></> : <><span><b>Payment method:</b> {printRequest.sale.payment.method === 'cash+transfer' ? 'Cash + Transfer' : printRequest.sale.payment.method === 'transfer' ? 'Transfer' : 'Cash'} · Paid</span><span><b>Cash received:</b> {moneyMinor(printRequest.sale.payment.cashReceivedMinor ?? (printRequest.sale.payment.method === 'cash' ? printRequest.sale.payment.amountTenderedMinor : 0), printRequest.sale.currency)}</span>{printRequest.sale.payment.method !== 'cash' && <span><b>Transfer received:</b> {moneyMinor(printRequest.sale.payment.transferReceivedMinor ?? 0, printRequest.sale.currency)}</span>}<span><b>Total received:</b> {moneyMinor(printRequest.sale.payment.amountTenderedMinor, printRequest.sale.currency)}</span><span><b>Change:</b> {moneyMinor(printRequest.sale.payment.changeMinor, printRequest.sale.currency)}</span></>}</div>
         <p className="receipt-thanks">Thank you for your purchase.</p>
       </div>}
 
@@ -1865,7 +1898,77 @@ function UnitsReportRangeControls({
 
 
 
+function DailyMoneyAnalysis({ currency }: { currency: string }) {
+  const localKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  const [dateMode, setDateMode] = useState<'today' | 'custom'>('today')
+  const [from, setFrom] = useState(localKey(new Date()))
+  const [to, setTo] = useState(localKey(new Date()))
+  const [method, setMethod] = useState<'all' | 'cash' | 'transfer'>('all')
+  const [summary, setSummary] = useState<DailyMoneySummary | null>(null)
+  const [queueVersion, setQueueVersion] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    const parse = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d) }
+    if (!from || !to || from > to) { setSummary(null); setError('Choose a valid date range.'); setLoading(false); return }
+    const start = parse(from), end = parse(to); end.setDate(end.getDate() + 1)
+    setLoading(true); setError(''); setSummary(null)
+    const mergePending = async (base: DailyMoneySummary) => {
+      const [queued, localSales, localExpenses] = await Promise.all([listQueuedOperations().catch(() => []), readLocalCollection<Sale>('sales').catch(() => []), readLocalCollection<Record<string, unknown>>('expenses').catch(() => [])])
+      const pendingSales = new Set(queued.filter((operation) => operation.type === 'sale.create' && operation.status !== 'synchronized').map((operation) => operation.recordId ?? operation.id))
+      const pendingExpenses = new Set(queued.filter((operation) => operation.type === 'expense.create' && operation.status !== 'synchronized').map((operation) => operation.recordId ?? operation.id))
+      const confirmedSales = new Set(base.confirmedSaleIds ?? []), confirmedExpenses = new Set(base.confirmedExpenseIds ?? [])
+      const adjustments = { debtSettlementsMinor: 0, cashReceivedMinor: 0, transferReceivedMinor: 0, discountMinor: 0, changeMinor: 0, totalSalesMinor: 0, expensesMinor: 0, cashExpensesMinor: 0, transferExpensesMinor: 0 }
+      for (const sale of localSales) {
+        if (!pendingSales.has(sale.id) || confirmedSales.has(sale.id) || Date.parse(sale.createdAt) < start.getTime() || Date.parse(sale.createdAt) >= end.getTime()) continue
+        if (sale.payment.method === 'debt-settlement' || sale.sourceType === 'debt-settlement') {
+          adjustments.debtSettlementsMinor += sale.totalMinor
+          adjustments.totalSalesMinor += sale.totalMinor
+          continue
+        }
+        const cash = sale.payment.cashReceivedMinor ?? (sale.payment.method === 'transfer' ? 0 : Math.max(0, sale.payment.amountTenderedMinor - (sale.payment.transferReceivedMinor ?? 0)))
+        const transfer = sale.payment.transferReceivedMinor ?? (sale.payment.method === 'transfer' ? sale.payment.amountTenderedMinor : 0)
+        adjustments.cashReceivedMinor += cash; adjustments.transferReceivedMinor += transfer; adjustments.changeMinor += sale.payment.changeMinor
+        adjustments.discountMinor += sale.discountMinor; adjustments.totalSalesMinor += sale.totalMinor
+      }
+      for (const expense of localExpenses) {
+        const id = String(expense.id ?? '')
+        const at = String(expense.expenseAt ?? expense.createdAt ?? '')
+        const amount = Number(expense.amountMinor)
+        if (!pendingExpenses.has(id) || confirmedExpenses.has(id) || expense.voided === true || !Number.isSafeInteger(amount) || Date.parse(at) < start.getTime() || Date.parse(at) >= end.getTime()) continue
+        adjustments.expensesMinor += amount
+        if (expense.paymentMethod === 'cash') adjustments.cashExpensesMinor += amount
+        else if (expense.paymentMethod === 'transfer') adjustments.transferExpensesMinor += amount
+      }
+      const values = { ...base, ...Object.fromEntries(Object.entries(adjustments).map(([key, amount]) => [key, Number(base[key as keyof typeof base] ?? 0) + amount])) } as DailyMoneySummary
+      values.expectedPhysicalCashMinor = values.cashReceivedMinor - values.changeMinor - values.cashExpensesMinor
+      return values
+    }
+    fetch(`/api/financial-summary?from=${encodeURIComponent(start.toISOString())}&to=${encodeURIComponent(end.toISOString())}`, { cache: 'no-store' })
+      .then(async (response) => { const data = await response.json().catch(() => null); if (!response.ok) throw new Error(data?.message ?? 'Daily analysis could not be loaded.'); const confirmed = { ...(data as DailyMoneySummary), id: `${from}:${to}` }; await writeLocalRecord('financialSummaries', confirmed.id!, confirmed, false).catch(() => undefined); const merged = await mergePending(confirmed); if (!cancelled) setSummary(merged) })
+      .catch(async (cause) => { const cached = (await readLocalCollection<DailyMoneySummary & { id: string }>('financialSummaries').catch(() => [])).find((row) => row.id === `${from}:${to}`); if (cached && !cancelled) setSummary(await mergePending(cached)); if (!cancelled) setError(cause instanceof Error ? `${cause.message} Showing the last saved summary and locally queued records where available.` : 'Daily analysis could not be loaded.') })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [from, to, queueVersion])
+  useEffect(() => { const changed = () => setQueueVersion((value) => value + 1); window.addEventListener('electric-house-queue-changed', changed); return () => window.removeEventListener('electric-house-queue-changed', changed) }, [])
+  const allCards: Array<[string, number]> = [
+    ['Debt settlements', summary?.debtSettlementsMinor ?? 0],
+    ['Cash received', summary?.cashReceivedMinor ?? 0], ['Transfer received', summary?.transferReceivedMinor ?? 0],
+    ['Discounts', summary?.discountMinor ?? 0], ['Change given', summary?.changeMinor ?? 0],
+    ['Total sales', summary?.totalSalesMinor ?? 0], ['Expenses', summary?.expensesMinor ?? 0],
+    ['Expected physical cash', summary?.expectedPhysicalCashMinor ?? 0],
+  ]
+  const cards = allCards.filter(([label]) => method === 'all' || (method === 'cash' ? label !== 'Transfer received' && label !== 'Debt settlements' : label !== 'Cash received' && label !== 'Debt settlements'))
+  return <section className="panel mb-4 p-4" aria-labelledby="daily-money-title">
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><h3 id="daily-money-title" className="text-base font-semibold">Daily money analysis</h3><p className="text-xs text-slate-500">Expected cash = cash received − cash change − cash expenses.</p></div><div className="flex flex-wrap gap-2"><label className="sr-only" htmlFor="money-method">Payment method filter</label><select id="money-method" value={method} onChange={(event) => setMethod(event.target.value as 'all' | 'cash' | 'transfer')} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All payments</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select><label className="sr-only" htmlFor="money-period">Date filter</label><select id="money-period" value={dateMode} onChange={(event) => { const next = event.target.value as 'today' | 'custom'; setDateMode(next); if (next === 'today') { const today = localKey(new Date()); setFrom(today); setTo(today) } }} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="today">Today</option><option value="custom">Custom date range</option></select>{dateMode === 'custom' && <><input aria-label="Analysis start date" type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" /><input aria-label="Analysis end date" type="date" min={from} value={to} onChange={(event) => setTo(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" /></>}</div></div>
+    {error && <p className="mb-2 text-sm text-red-600" role="alert">{error}</p>}
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{cards.map(([label, value]) => <article key={label} className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/30"><span className="block text-xs text-slate-500">{label}</span><strong className={`mt-1 block text-sm sm:text-base ${label === 'Expected physical cash' ? 'text-[#2e5035]' : ''}`}>{loading ? 'Loading…' : summary ? moneyMinor(value, currency) : '—'}</strong></article>)}</div>
+    {summary && <p className="mt-2 text-xs text-slate-500">Cash expenses {moneyMinor(summary.cashExpensesMinor, currency)} · Transfer expenses {moneyMinor(summary.transferExpensesMinor, currency)} · Pending offline records are shown in Sync Center and are not included until confirmed.</p>}
+  </section>
+}
+
 function SaleHistoryRow({ sale, currency, printing, onReprint, onOpen }: { sale: Sale; currency: string; printing: boolean; onReprint: () => void; onOpen: () => void }) {
   const itemSummary = sale.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')
-  return <article className="pos-history-row pos-sale-history-row"><div><b>{sale.receiptNumber}</b><small>{sale.localPending ? 'Pending synchronization · ' : ''}{formatSaleDate(sale.createdAt)} · {sale.items.length} item line{sale.items.length === 1 ? '' : 's'}{itemSummary ? ` · ${itemSummary}` : ''}</small><strong>{moneyMinor(sale.totalMinor, sale.currency || currency)}</strong><em>{sale.payment.method} · {sale.payment.status}</em></div><button className="pos-icon-action" type="button" onClick={onReprint} disabled={printing} aria-label={`Reprint saved receipt ${sale.receiptNumber} on Bluetooth printer`}><Printer /></button><button className="pos-icon-action" type="button" onClick={onOpen} aria-label={`Open saved receipt ${sale.receiptNumber} for browser printing`}><FileDown /></button></article>
+  return <article className="pos-history-row pos-sale-history-row"><div><b>{sale.receiptNumber}</b><small>{sale.localPending ? 'Pending synchronization · ' : ''}{formatSaleDate(sale.createdAt)} · {sale.items.length} item line{sale.items.length === 1 ? '' : 's'}{itemSummary ? ` · ${itemSummary}` : ''}</small><strong>{moneyMinor(sale.totalMinor, sale.currency || currency)}</strong><em>{sale.payment.method === 'debt-settlement' ? 'Debt settlement' : sale.payment.method} · {sale.payment.status}</em></div><button className="pos-icon-action" type="button" onClick={onReprint} disabled={printing} aria-label={`Reprint saved receipt ${sale.receiptNumber} on Bluetooth printer`}><Printer /></button><button className="pos-icon-action" type="button" onClick={onOpen} aria-label={`Open saved receipt ${sale.receiptNumber} for browser printing`}><FileDown /></button></article>
 }
