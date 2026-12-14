@@ -181,7 +181,25 @@ export async function GET(request: Request) {
       { "payment.status": { $not: /^(cancelled|void|refunded)$/i } },
     ];
     if (authSession.role === "salesperson") {
-      clauses.push({ createdByUserId: authSession.userId });
+      const acceptedProcurements = await db.collection("pendingOrders")
+        .find(
+          { status: "Accepted", acceptedByUserId: authSession.userId },
+          { projection: { id: 1 } }
+        )
+        .toArray();
+
+      const procurementOrderIds = acceptedProcurements
+        .map((order) => String(order.id ?? ""))
+        .filter(Boolean);
+
+      clauses.push({
+        $or: [
+          { createdByUserId: authSession.userId },
+          ...(procurementOrderIds.length
+            ? [{ pendingOrderId: { $in: procurementOrderIds } }]
+            : []),
+        ],
+      });
     }
     const from = params.get("from");
     const to = params.get("to");

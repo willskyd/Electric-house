@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Barcode, CalendarDays, Check, Clock3, FileDown, Minus, Plus, Printer, Search, ShoppingCart, Trash2, X } from 'lucide-react'
 import { DayPicker } from 'react-day-picker'
-import type { PendingOrder, Product, Sale } from './types'
+import type { Debt, PendingOrder, Product, Sale } from './types'
 import { money } from './utils'
 import { listQueuedOperations, readLocalCollection, saveOfflineSaleAndOperation, savePendingOrderAndOperation, shouldAttemptServerRequest, shouldQueueAfterServerFailure, writeLocalRecord } from '@/lib/offline-queue'
 
@@ -104,7 +104,7 @@ function isSalesPage(value: unknown): value is SalesPage {
 
 type SalesPreset = 'today' | 'yesterday' | 'this-week' | 'last-week' | 'this-month' | 'last-month' | 'custom'
 type UnitsReportPreset = 'today' | 'custom'
-type DailyMoneySummary = { debtSettlementsMinor: number; cashReceivedMinor: number; transferReceivedMinor: number; discountMinor: number; changeMinor: number; totalSalesMinor: number; expensesMinor: number; cashExpensesMinor: number; transferExpensesMinor: number; expectedPhysicalCashMinor: number; confirmedSaleIds?: string[]; confirmedExpenseIds?: string[]; id?: string }
+type DailyMoneySummary = { partPaymentsReceivedMinor: number; cashReceivedMinor: number; transferReceivedMinor: number; discountMinor: number; changeMinor: number; totalSalesMinor: number; expensesMinor: number; cashExpensesMinor: number; transferExpensesMinor: number; expectedPhysicalCashMinor: number; confirmedSaleIds?: string[]; confirmedExpenseIds?: string[]; confirmedDebtPaymentIds?: string[]; confirmedProcurementPaymentIds?: string[]; id?: string }
 
 type UnitsReport = {
   items: { productId: number; name: string; quantitySold: number }[]
@@ -1900,7 +1900,18 @@ function UnitsReportRangeControls({
 
 function DailyMoneyAnalysis({ currency }: { currency: string }) {
   const localKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  const parseLocalDate = (key: string) => {
+    const [year, month, day] = key.split('-').map(Number)
+    return new Date(year, month - 1, day)
+  }
+  const displayLocalDate = (key: string) =>
+    parseLocalDate(key).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
   const [dateMode, setDateMode] = useState<'today' | 'custom'>('today')
+  const [openCalendar, setOpenCalendar] = useState<'from' | 'to' | null>(null)
   const [from, setFrom] = useState(localKey(new Date()))
   const [to, setTo] = useState(localKey(new Date()))
   const [method, setMethod] = useState<'all' | 'cash' | 'transfer'>('all')
@@ -1915,28 +1926,52 @@ function DailyMoneyAnalysis({ currency }: { currency: string }) {
     const start = parse(from), end = parse(to); end.setDate(end.getDate() + 1)
     setLoading(true); setError(''); setSummary(null)
     const mergePending = async (base: DailyMoneySummary) => {
-      const [queued, localSales, localExpenses] = await Promise.all([listQueuedOperations().catch(() => []), readLocalCollection<Sale>('sales').catch(() => []), readLocalCollection<Record<string, unknown>>('expenses').catch(() => [])])
+      const [queued, localSales, localExpenses, localDebts, localOrders] = await Promise.all([listQueuedOperations().catch(() => []), readLocalCollection<Sale>('sales').catch(() => []), readLocalCollection<Record<string, unknown>>('expenses').catch(() => []), readLocalCollection<Debt>('debts').catch(() => []), readLocalCollection<PendingOrder>('pendingOrders').catch(() => [])])
       const pendingSales = new Set(queued.filter((operation) => operation.type === 'sale.create' && operation.status !== 'synchronized').map((operation) => operation.recordId ?? operation.id))
       const pendingExpenses = new Set(queued.filter((operation) => operation.type === 'expense.create' && operation.status !== 'synchronized').map((operation) => operation.recordId ?? operation.id))
+      const pendingDebtIds = new Set(queued.filter((operation) => operation.type === 'debt.payment' && operation.status !== 'synchronized').map((operation) => String(operation.recordId ?? operation.id)))
+      const pendingProcurementPaymentIds = new Set(queued.filter((operation) => operation.type === 'pending-order.payment' && operation.status !== 'synchronized').map((operation) => String(operation.payload?.paymentId ?? operation.id)))
       const confirmedSales = new Set(base.confirmedSaleIds ?? []), confirmedExpenses = new Set(base.confirmedExpenseIds ?? [])
-      const adjustments = { debtSettlementsMinor: 0, cashReceivedMinor: 0, transferReceivedMinor: 0, discountMinor: 0, changeMinor: 0, totalSalesMinor: 0, expensesMinor: 0, cashExpensesMinor: 0, transferExpensesMinor: 0 }
+      const confirmedDebtPayments = new Set(base.confirmedDebtPaymentIds ?? [])
+      const confirmedProcurementPayments = new Set(base.confirmedProcurementPaymentIds ?? [])
+      const adjustments = { partPaymentsReceivedMinor: 0, cashReceivedMinor: 0, transferReceivedMinor: 0, discountMinor: 0, changeMinor: 0, totalSalesMinor: 0, expensesMinor: 0, cashExpensesMinor: 0, transferExpensesMinor: 0 }
       for (const sale of localSales) {
         if (!pendingSales.has(sale.id) || confirmedSales.has(sale.id) || Date.parse(sale.createdAt) < start.getTime() || Date.parse(sale.createdAt) >= end.getTime()) continue
-        if (sale.payment.method === 'debt-settlement' || sale.sourceType === 'debt-settlement') {
-          adjustments.debtSettlementsMinor += sale.totalMinor
-          adjustments.totalSalesMinor += sale.totalMinor
-          continue
-        }
+        if (sale.payment.method === 'debt-settlement' || sale.sourceType === 'debt-settlement' || sale.pendingOrderId) continue
         const cash = sale.payment.cashReceivedMinor ?? (sale.payment.method === 'transfer' ? 0 : Math.max(0, sale.payment.amountTenderedMinor - (sale.payment.transferReceivedMinor ?? 0)))
         const transfer = sale.payment.transferReceivedMinor ?? (sale.payment.method === 'transfer' ? sale.payment.amountTenderedMinor : 0)
         adjustments.cashReceivedMinor += cash; adjustments.transferReceivedMinor += transfer; adjustments.changeMinor += sale.payment.changeMinor
         adjustments.discountMinor += sale.discountMinor; adjustments.totalSalesMinor += sale.totalMinor
+      }
+      for (const debt of localDebts) {
+        if (!pendingDebtIds.has(String(debt.id))) continue
+        for (const payment of debt.payments ?? []) {
+          const id = String(payment.id)
+          const at = Date.parse(payment.date)
+          const amountMinor = Math.round(Number(payment.amount) * 100)
+          if (confirmedDebtPayments.has(id) || !Number.isFinite(at) || at < start.getTime() || at >= end.getTime() || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) continue
+          adjustments.partPaymentsReceivedMinor += amountMinor
+          adjustments.totalSalesMinor += amountMinor
+        }
+      }
+      for (const order of localOrders) {
+        for (const payment of order.payments ?? []) {
+          const id = String(payment.id)
+          const at = Date.parse(payment.createdAt)
+          if (!pendingProcurementPaymentIds.has(id) || confirmedProcurementPayments.has(id) || !Number.isFinite(at) || at < start.getTime() || at >= end.getTime() || !Number.isSafeInteger(payment.amountMinor) || payment.amountMinor <= 0) continue
+          adjustments.partPaymentsReceivedMinor += payment.amountMinor
+          adjustments.totalSalesMinor += payment.amountMinor
+        }
       }
       for (const expense of localExpenses) {
         const id = String(expense.id ?? '')
         const at = String(expense.expenseAt ?? expense.createdAt ?? '')
         const amount = Number(expense.amountMinor)
         if (!pendingExpenses.has(id) || confirmedExpenses.has(id) || expense.voided === true || !Number.isSafeInteger(amount) || Date.parse(at) < start.getTime() || Date.parse(at) >= end.getTime()) continue
+        if (expense.entryType === 'opening-cash') {
+          adjustments.cashReceivedMinor += amount
+          continue
+        }
         adjustments.expensesMinor += amount
         if (expense.paymentMethod === 'cash') adjustments.cashExpensesMinor += amount
         else if (expense.paymentMethod === 'transfer') adjustments.transferExpensesMinor += amount
@@ -1953,15 +1988,73 @@ function DailyMoneyAnalysis({ currency }: { currency: string }) {
   }, [from, to, queueVersion])
   useEffect(() => { const changed = () => setQueueVersion((value) => value + 1); window.addEventListener('electric-house-queue-changed', changed); return () => window.removeEventListener('electric-house-queue-changed', changed) }, [])
   const allCards: Array<[string, number]> = [
-    ['Debt settlements', summary?.debtSettlementsMinor ?? 0],
+    ['Part payments received', summary?.partPaymentsReceivedMinor ?? 0],
     ['Cash received', summary?.cashReceivedMinor ?? 0], ['Transfer received', summary?.transferReceivedMinor ?? 0],
     ['Discounts', summary?.discountMinor ?? 0], ['Change given', summary?.changeMinor ?? 0],
     ['Total sales', summary?.totalSalesMinor ?? 0], ['Expenses', summary?.expensesMinor ?? 0],
     ['Expected physical cash', summary?.expectedPhysicalCashMinor ?? 0],
   ]
-  const cards = allCards.filter(([label]) => method === 'all' || (method === 'cash' ? label !== 'Transfer received' && label !== 'Debt settlements' : label !== 'Cash received' && label !== 'Debt settlements'))
+  const cards = allCards.filter(([label]) => label === 'Part payments received' || method === 'all' || (method === 'cash' ? label !== 'Transfer received' : label !== 'Cash received'))
   return <section className="panel mb-4 p-4" aria-labelledby="daily-money-title">
-    <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><h3 id="daily-money-title" className="text-base font-semibold">Daily money analysis</h3><p className="text-xs text-slate-500">Expected cash = cash received − cash change − cash expenses.</p></div><div className="flex flex-wrap gap-2"><label className="sr-only" htmlFor="money-method">Payment method filter</label><select id="money-method" value={method} onChange={(event) => setMethod(event.target.value as 'all' | 'cash' | 'transfer')} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All payments</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select><label className="sr-only" htmlFor="money-period">Date filter</label><select id="money-period" value={dateMode} onChange={(event) => { const next = event.target.value as 'today' | 'custom'; setDateMode(next); if (next === 'today') { const today = localKey(new Date()); setFrom(today); setTo(today) } }} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="today">Today</option><option value="custom">Custom date range</option></select>{dateMode === 'custom' && <><input aria-label="Analysis start date" type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" /><input aria-label="Analysis end date" type="date" min={from} value={to} onChange={(event) => setTo(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" /></>}</div></div>
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><h3 id="daily-money-title" className="text-base font-semibold">Daily money analysis</h3><p className="text-xs text-slate-500">Expected cash = cash received − cash change − cash expenses.</p></div><div className="flex flex-wrap gap-2"><label className="sr-only" htmlFor="money-method">Payment method filter</label><select id="money-method" value={method} onChange={(event) => setMethod(event.target.value as 'all' | 'cash' | 'transfer')} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All payments</option><option value="cash">Cash</option><option value="transfer">Transfer</option></select><label className="sr-only" htmlFor="money-period">Date filter</label><select id="money-period" value={dateMode} onChange={(event) => { const next = event.target.value as 'today' | 'custom'; setDateMode(next); if (next === 'today') { const today = localKey(new Date()); setFrom(today); setTo(today) } }} className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"><option value="today">Today</option><option value="custom">Custom date range</option></select>{dateMode === 'custom' && <>
+        <div className="pos-sales-date-field">
+          <button
+            type="button"
+            className="pos-sales-date-trigger"
+            aria-label="Choose analysis start date"
+            aria-haspopup="dialog"
+            aria-expanded={openCalendar === 'from'}
+            onClick={() => setOpenCalendar(openCalendar === 'from' ? null : 'from')}
+          >
+            <CalendarDays size={14} />
+            <span>From: {displayLocalDate(from)}</span>
+          </button>
+          {openCalendar === 'from' && (
+            <div className="pos-sales-calendar-popup" role="dialog" aria-label="Choose analysis start date">
+              <DayPicker
+                mode="single"
+                selected={parseLocalDate(from)}
+                defaultMonth={parseLocalDate(from)}
+                disabled={{ after: parseLocalDate(to) }}
+                onSelect={(date) => {
+                  if (!date) return
+                  setFrom(localKey(date))
+                  setOpenCalendar(null)
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="pos-sales-date-field">
+          <button
+            type="button"
+            className="pos-sales-date-trigger"
+            aria-label="Choose analysis end date"
+            aria-haspopup="dialog"
+            aria-expanded={openCalendar === 'to'}
+            onClick={() => setOpenCalendar(openCalendar === 'to' ? null : 'to')}
+          >
+            <CalendarDays size={14} />
+            <span>To: {displayLocalDate(to)}</span>
+          </button>
+          {openCalendar === 'to' && (
+            <div className="pos-sales-calendar-popup" role="dialog" aria-label="Choose analysis end date">
+              <DayPicker
+                mode="single"
+                selected={parseLocalDate(to)}
+                defaultMonth={parseLocalDate(to)}
+                disabled={{ before: parseLocalDate(from) }}
+                onSelect={(date) => {
+                  if (!date) return
+                  setTo(localKey(date))
+                  setOpenCalendar(null)
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </>}</div></div>
     {error && <p className="mb-2 text-sm text-red-600" role="alert">{error}</p>}
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{cards.map(([label, value]) => <article key={label} className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/30"><span className="block text-xs text-slate-500">{label}</span><strong className={`mt-1 block text-sm sm:text-base ${label === 'Expected physical cash' ? 'text-[#2e5035]' : ''}`}>{loading ? 'Loading…' : summary ? moneyMinor(value, currency) : '—'}</strong></article>)}</div>
     {summary && <p className="mt-2 text-xs text-slate-500">Cash expenses {moneyMinor(summary.cashExpensesMinor, currency)} · Transfer expenses {moneyMinor(summary.transferExpensesMinor, currency)} · Pending offline records are shown in Sync Center and are not included until confirmed.</p>}

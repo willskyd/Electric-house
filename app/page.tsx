@@ -202,6 +202,22 @@ export default function Page() {
   const [selectedDebt, setSelectedDebt] = useState<Debt | null>(null)
   const [toast, setToast] = useState('')
 
+  // Restore the device-wide theme preference, independently of authentication.
+  useEffect(() => {
+    let savedTheme: string | null = null
+
+    try {
+      savedTheme = window.localStorage.getItem('electric-house-theme')
+    } catch {
+      // Continue with the default Light theme if storage is unavailable.
+    }
+
+    const isDark = savedTheme === 'dark'
+    setDark(isDark)
+    document.documentElement.classList.toggle('dark', isDark)
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
+  }, [])
+
   useEffect(() => {
     if (!toast) return
     const timeout = window.setTimeout(() => setToast(''), 5000)
@@ -1094,7 +1110,22 @@ const formatCurrency = (amount: number) => {
           menuOpen={menuOpen}
           activities={activities}
           pendingCount={pendingCount}
-          onToggleTheme={() => setDark(!dark)}
+          onToggleTheme={() => {
+            const nextDark = !dark
+            setDark(nextDark)
+
+            try {
+              window.localStorage.setItem(
+                'electric-house-theme',
+                nextDark ? 'dark' : 'light'
+              )
+            } catch {
+              // The current session can still use the selected theme.
+            }
+
+            document.documentElement.classList.toggle('dark', nextDark)
+            document.documentElement.style.colorScheme = nextDark ? 'dark' : 'light'
+          }}
           onToggleNotifications={() => {
             setNotifications((open) => !open)
             setMenuOpen(false)

@@ -6,7 +6,7 @@ import { DayPicker } from 'react-day-picker'
 import { money } from '../utils'
 import { cacheServerCollection, readLocalCollection, saveLocalRecordAndOperation, shouldAttemptServerRequest, shouldQueueAfterServerFailure, writeLocalRecord } from '@/lib/offline-queue'
 
-type Expense = { id: string; name: string; description: string; amountMinor: number; expenseAt?: string; createdAt: string; createdByUserId?: string; createdByEmail?: string; createdByRole?: string; syncStatus?: string }
+type Expense = { id: string; name: string; description: string; entryType?: 'expense' | 'opening-cash'; paymentMethod?: 'cash' | 'transfer'; voided?: boolean; amountMinor: number; expenseAt?: string; createdAt: string; createdByUserId?: string; createdByEmail?: string; createdByRole?: string; syncStatus?: string }
 const localDate = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const parseDate = (value: string) => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d) }
 const formatDateInput = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -17,6 +17,14 @@ export function ExpensesSection({ currency, user }: { currency: string; user: { 
   const savingLock = useRef(false)
   const [openCalendar, setOpenCalendar] = useState<'from' | 'to' | null>(null)
   const [records, setRecords] = useState<Expense[]>([]), [name, setName] = useState(''), [description, setDescription] = useState(''), [amount, setAmount] = useState(''), [showComposer, setShowComposer] = useState(false), [from, setFrom] = useState(localDate()), [to, setTo] = useState(localDate()), [search, setSearch] = useState(''), [selected, setSelected] = useState<Expense | null>(null), [loading, setLoading] = useState(true), [saving, setSaving] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('')
+  const [activeTab, setActiveTab] = useState<'expenses' | 'opening-cash'>('expenses')
+  const [showOpeningComposer, setShowOpeningComposer] = useState(false)
+  const [openingName, setOpeningName] = useState('')
+  const [openingAmount, setOpeningAmount] = useState('')
+  const [openingSaving, setOpeningSaving] = useState(false)
+  const [openingError, setOpeningError] = useState('')
+  const [openingMessage, setOpeningMessage] = useState('')
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -45,7 +53,10 @@ export function ExpensesSection({ currency, user }: { currency: string; user: { 
 
   useEffect(() => { const changed = () => void load(); window.addEventListener('electric-house-queue-changed', changed); return () => window.removeEventListener('electric-house-queue-changed', changed) }, [load])
   useEffect(() => { if (selected) { const latest = records.find((row) => row.id === selected.id); if (latest && latest !== selected) setSelected(latest) } }, [records, selected])
-  const total = useMemo(() => records.reduce((sum, row) => sum + row.amountMinor, 0), [records])
+  const total = useMemo(
+    () => records.reduce((sum, row) => sum + (row.entryType === 'opening-cash' ? 0 : row.amountMinor), 0),
+    [records]
+  )
   const save = async (event: React.FormEvent) => {
     event.preventDefault(); setError(''); setMessage('')
     if (savingLock.current) return
@@ -70,11 +81,126 @@ export function ExpensesSection({ currency, user }: { currency: string; user: { 
       setRecords((current) => [saved, ...current.filter((row) => row.id !== id)]); setName(''); setDescription(''); setAmount(''); setShowComposer(false); setMessage(saved.syncStatus === 'Pending Sync' ? 'Expense saved on this device and waiting to sync.' : 'Expense saved.')
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Expense could not be saved.') } finally { savingLock.current = false; setSaving(false) }
   }
+  const saveOpeningCash = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setOpeningError('')
+    setOpeningMessage('')
+    if (savingLock.current) return
+
+    const openingDate = localDate()
+    const personName = openingName.trim()
+    const numeric = Number(openingAmount)
+    const amountMinor = Math.round(numeric * 100)
+    if (!personName || !Number.isFinite(parseDate(openingDate).getTime()) ||
+        !Number.isFinite(numeric) || numeric <= 0 ||
+        !Number.isSafeInteger(amountMinor) || Math.abs(numeric * 100 - amountMinor) > 1e-6) {
+      setOpeningError("Select a valid date, enter the person's name and amount.")
+      return
+    }
+
+    savingLock.current = true
+    setOpeningSaving(true)
+    try {
+      const localRows = await readLocalCollection<Expense>('expenses').catch(() => [])
+      const duplicate = localRows.some((row) =>
+        row.entryType === 'opening-cash' &&
+        row.voided !== true &&
+        formatDateInput(new Date(row.expenseAt ?? row.createdAt)) === openingDate
+      )
+      if (duplicate) throw new Error('Opening Cash has already been recorded for this date.')
+
+      const id = crypto.randomUUID()
+      const expenseAt = new Date(`${openingDate}T12:00:00`).toISOString()
+      const payload = {
+        operationId: id,
+        name: personName,
+        description: `Opening cash carried forward by ${personName} for ${openingDate}`,
+        amountMinor,
+        expenseDate: expenseAt,
+        entryType: 'opening-cash' as const,
+      }
+      const local: Expense = {
+        id,
+        name: payload.name,
+        description: payload.description,
+        amountMinor,
+        entryType: 'opening-cash',
+        paymentMethod: 'cash',
+        expenseAt,
+        createdAt: new Date().toISOString(),
+        createdByUserId: user.userId ?? 'env-admin',
+        createdByEmail: user.email,
+        createdByRole: user.role,
+        syncStatus: 'Pending Sync',
+      }
+      const offline = async () => {
+        await saveLocalRecordAndOperation('expenses', id, local, {
+          id,
+          type: 'expense.create',
+          label: `Opening Cash for ${openingDate}`,
+          target: '/api/expenses',
+          method: 'POST',
+          payload,
+          recordCollection: 'expenses',
+          recordId: id,
+          ...(ownerKey ? { ownerKey } : {}),
+        })
+        window.dispatchEvent(new Event('electric-house-queue-changed'))
+      }
+
+      let saved = local
+      if (shouldAttemptServerRequest()) {
+        let response: Response | null = null
+        try {
+          response = await fetch('/api/expenses', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+        } catch (cause) {
+          if (!(cause instanceof TypeError)) throw cause
+        }
+
+        if (!response) await offline()
+        else if (response.ok) {
+          saved = await response.json() as Expense
+          await writeLocalRecord('expenses', id, saved, false)
+        } else if (await shouldQueueAfterServerFailure(response)) {
+          await offline()
+        } else {
+          const result = await response.json().catch(() => null)
+          throw new Error(result?.message ?? 'Opening Cash could not be saved.')
+        }
+      } else {
+        await offline()
+      }
+
+      setOpeningName('')
+      setOpeningAmount('')
+      setShowOpeningComposer(false)
+      setFrom(openingDate)
+      setTo(openingDate)
+      setRecords((current) => [saved, ...current.filter((row) => row.id !== id)])
+      setOpeningMessage(saved.syncStatus === 'Pending Sync'
+        ? 'Opening Cash saved on this device and waiting to sync.'
+        : 'Opening Cash saved and added to expenses.')
+    } catch (cause) {
+      setOpeningError(cause instanceof Error ? cause.message : 'Opening Cash could not be saved.')
+    } finally {
+      savingLock.current = false
+      setOpeningSaving(false)
+    }
+  }
+
   const filteredRecords = records.filter((row) =>
+    row.entryType !== 'opening-cash' &&
     `${row.name} ${row.description} ${row.id} ${row.createdByEmail ?? ''}`
       .toLowerCase()
       .includes(search.trim().toLowerCase())
   )
+
+  const openingCashRecords = records.filter((row) => row.entryType === 'opening-cash')
+  const openingCashTotal = openingCashRecords.reduce((sum, row) => sum + row.amountMinor, 0)
 
   return (
     <div className="expenses-page">
@@ -88,13 +214,19 @@ export function ExpensesSection({ currency, user }: { currency: string; user: { 
             {money(total / 100, currency)}
           </strong>
           <p className="mt-1 text-sm opacity-75">
-            {records.length} expense record{records.length === 1 ? '' : 's'} in selected date range
+            {records.filter((row) => row.entryType !== 'opening-cash').length} expense record{records.filter((row) => row.entryType !== 'opening-cash').length === 1 ? '' : 's'} in selected date range
           </p>
         </div>
         <Wallet />
       </div>
 
       <section className="panel expenses-panel">
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 dark:border-slate-700" role="tablist" aria-label="Expense sections">
+          <button type="button" role="tab" aria-selected={activeTab === 'expenses'} className={activeTab === 'expenses' ? 'primary-button' : 'secondary-button'} onClick={() => setActiveTab('expenses')}>Expenses</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'opening-cash'} className={activeTab === 'opening-cash' ? 'primary-button' : 'secondary-button'} onClick={() => setActiveTab('opening-cash')}>Opening Cash</button>
+        </div>
+
+        {activeTab === 'expenses' && <>
         {message && (
           <p className="expenses-message" role="status">{message}</p>
         )}
@@ -245,6 +377,264 @@ export function ExpensesSection({ currency, user }: { currency: string; user: { 
             <Wallet />
             <b>{search ? 'No matching expenses' : 'No expenses for these dates'}</b>
             <span>Saved expenses will appear here.</span>
+          </div>
+        )}
+        </>}
+
+        {activeTab === 'opening-cash' && (
+          <div className="space-y-4 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-semibold">Opening Cash</h3>
+                <p className="mt-1 text-sm text-slate-500">
+                  Manage the money carried forward into each business day.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="rounded-xl border border-slate-200 px-4 py-2 dark:border-slate-700">
+                  <span className="block text-xs text-slate-500">Total opening cash</span>
+                  <strong className="text-lg">{money(openingCashTotal / 100, currency)}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => {
+                    setOpeningError('')
+                    setOpeningMessage('')
+                    setShowOpeningComposer(true)
+                  }}
+                >
+                  + Add Opening Cash
+                </button>
+              </div>
+            </div>
+
+            {openingMessage && (
+              <p className="expenses-message" role="status">{openingMessage}</p>
+            )}
+            {openingError && !showOpeningComposer && (
+              <p className="field-error" role="alert">{openingError}</p>
+            )}
+
+            <div className="flex flex-wrap gap-3">
+              <div className="pos-sales-date-field">
+                <button
+                  type="button"
+                  className="pos-sales-date-trigger"
+                  aria-label="Choose Opening Cash start date"
+                  aria-haspopup="dialog"
+                  aria-expanded={openCalendar === 'from'}
+                  onClick={() => setOpenCalendar(openCalendar === 'from' ? null : 'from')}
+                >
+                  <CalendarDays size={14} />
+                  <span>From: {displayExpenseDate(from)}</span>
+                </button>
+                {openCalendar === 'from' && (
+                  <div className="pos-sales-calendar-popup" role="dialog" aria-label="Choose start date">
+                    <DayPicker
+                      mode="single"
+                      selected={parseDate(from)}
+                      defaultMonth={parseDate(from)}
+                      disabled={{ after: parseDate(to) }}
+                      onSelect={(date) => {
+                        if (!date) return
+                        setFrom(formatDateInput(date))
+                        setOpenCalendar(null)
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="pos-sales-date-field">
+                <button
+                  type="button"
+                  className="pos-sales-date-trigger"
+                  aria-label="Choose Opening Cash end date"
+                  aria-haspopup="dialog"
+                  aria-expanded={openCalendar === 'to'}
+                  onClick={() => setOpenCalendar(openCalendar === 'to' ? null : 'to')}
+                >
+                  <CalendarDays size={14} />
+                  <span>To: {displayExpenseDate(to)}</span>
+                </button>
+                {openCalendar === 'to' && (
+                  <div className="pos-sales-calendar-popup" role="dialog" aria-label="Choose end date">
+                    <DayPicker
+                      mode="single"
+                      selected={parseDate(to)}
+                      defaultMonth={parseDate(to)}
+                      disabled={{ before: parseDate(from) }}
+                      onSelect={(date) => {
+                        if (!date) return
+                        setTo(formatDateInput(date))
+                        setOpenCalendar(null)
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-3">
+                <h4 className="font-semibold">Opening Cash history</h4>
+                <p className="text-sm text-slate-500">
+                  {openingCashRecords.length} record{openingCashRecords.length === 1 ? '' : 's'} in the selected date range.
+                </p>
+              </div>
+
+              {loading ? (
+                <p className="p-5 text-sm text-slate-500">Loading records…</p>
+              ) : openingCashRecords.length ? (
+                <div className="table-wrap hidden md:block">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Person's name</th>
+                        <th>Amount</th>
+                        <th>Date</th>
+                        <th>Recorded by</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {openingCashRecords.map((row) => (
+                        <tr key={row.id}>
+                          <td><strong>{row.name}</strong></td>
+                          <td>{money(row.amountMinor / 100, currency)}</td>
+                          <td>{new Date(row.expenseAt ?? row.createdAt).toLocaleDateString()}</td>
+                          <td>{row.createdByEmail ?? 'This device'}</td>
+                          <td>{row.syncStatus === 'Pending Sync' ? 'Pending sync' : 'Recorded'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="empty">
+                  <Wallet />
+                  <b>No Opening Cash recorded</b>
+                  <span>Click Add Opening Cash to record the money carried forward.</span>
+                </div>
+              )}
+
+              {openingCashRecords.length > 0 && (
+                <div className="space-y-3 md:hidden">
+                  {openingCashRecords.map((row) => (
+                    <article key={row.id} className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                      <div className="flex justify-between gap-3">
+                        <strong>{row.name}</strong>
+                        <strong>{money(row.amountMinor / 100, currency)}</strong>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {new Date(row.expenseAt ?? row.createdAt).toLocaleDateString()}
+                        {' · '}{row.createdByEmail ?? 'This device'}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {showOpeningComposer && (
+              <div
+                className="modal-backdrop"
+                onMouseDown={(event) =>
+                  event.target === event.currentTarget &&
+                  !openingSaving && setShowOpeningComposer(false)
+                }
+              >
+                <section
+                  className="modal wide"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="opening-cash-title"
+                >
+                  <div className="modal-header">
+                    <div>
+                      <div className="eyebrow">Daily cash record</div>
+                      <h2 id="opening-cash-title">Add Opening Cash</h2>
+                      <p className="text-sm text-slate-500">
+                        Enter the person and amount brought forward for today.
+                      </p>
+                    </div>
+                    <button
+                      className="icon-button"
+                      type="button"
+                      onClick={() => setShowOpeningComposer(false)}
+                      disabled={openingSaving}
+                      aria-label="Close Opening Cash form"
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(event) => void saveOpeningCash(event)}
+                    className="grid gap-4 p-4 sm:grid-cols-2"
+                  >
+                    <label className="form-field sm:col-span-2">
+                      Person's name
+                      <input
+                        type="text"
+                        value={openingName}
+                        onChange={(event) => setOpeningName(event.target.value)}
+                        placeholder="Enter person's full name"
+                        maxLength={120}
+                        required
+                        disabled={openingSaving}
+                      />
+                    </label>
+
+                    <label className="form-field sm:col-span-2">
+                      Opening Cash amount
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={openingAmount}
+                        onChange={(event) => setOpeningAmount(event.target.value)}
+                        placeholder="Enter amount"
+                        required
+                        disabled={openingSaving}
+                      />
+                    </label>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-900/40 sm:col-span-2">
+                      <span className="text-xs text-slate-500">Entry date · Automatic</span>
+                      <strong className="mt-1 block">
+                        {new Date().toLocaleDateString(undefined, {
+                          weekday: 'long',
+                          day: 'numeric',
+                          month: 'long',
+                          year: 'numeric',
+                        })}
+                      </strong>
+                    </div>
+
+                    {openingError && (
+                      <p className="field-error sm:col-span-2" role="alert">{openingError}</p>
+                    )}
+
+                    <div className="modal-actions sm:col-span-2">
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={() => setShowOpeningComposer(false)}
+                        disabled={openingSaving}
+                      >
+                        Cancel
+                      </button>
+                      <button className="primary-button" type="submit" disabled={openingSaving}>
+                        {openingSaving ? 'Saving…' : 'Save Opening Cash'}
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              </div>
+            )}
           </div>
         )}
       </section>

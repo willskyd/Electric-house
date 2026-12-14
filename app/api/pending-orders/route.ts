@@ -327,7 +327,33 @@ export async function PATCH(request: Request) {
           const totalMinor = items.reduce((sum, line) => sum + line.lineTotalMinor, 0)
           if (!Number.isSafeInteger(totalMinor)) throw new InventoryError('Order total exceeds the supported amount', 409)
           const receiptNumber = `MM-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${saleId.toUpperCase()}`
-          sale = { _id: saleId, id: saleId, receiptNumber, businessName, currency, createdAt: now, items, subtotalMinor: totalMinor, discountMinor: 0, taxMinor: 0, totalMinor, payment: { method: 'cash', status: 'paid', amountTenderedMinor: totalMinor, changeMinor: 0 }, customerName: order.customerName, customerPhone: order.customerPhone, pendingOrderId: order.id, pendingOrderReference: order.reference }
+          sale = {
+            _id: saleId,
+            id: saleId,
+            receiptNumber,
+            businessName,
+            currency,
+            createdAt: now,
+            createdByUserId: authSession.source === 'staff' ? authSession.userId : 'env-admin',
+            createdByEmail: authSession.email,
+            createdByRole: authSession.role,
+            sourceType: 'procurement',
+            items,
+            subtotalMinor: totalMinor,
+            discountMinor: 0,
+            taxMinor: 0,
+            totalMinor,
+            payment: {
+              method: 'cash',
+              status: 'paid',
+              amountTenderedMinor: totalMinor,
+              changeMinor: 0,
+            },
+            customerName: order.customerName,
+            customerPhone: order.customerPhone,
+            pendingOrderId: order.id,
+            pendingOrderReference: order.reference,
+          }
           await db.collection('sales').insertOne(sale, { session })
           history.push({ at: now.toISOString(), actor: authSession.email, event: 'Procurement request accepted', detail: `Sale finalized as receipt ${sale.receiptNumber}` })
         } else {

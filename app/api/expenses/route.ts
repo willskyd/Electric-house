@@ -38,7 +38,11 @@ export async function POST(request: Request) {
     if (!Number.isSafeInteger(body.amountMinor) || Number(body.amountMinor) <= 0) return NextResponse.json({ message: "Expense amount must be greater than zero" }, { status: 400 });
     const expenseAt = body.expenseDate ? new Date(String(body.expenseDate)) : new Date();
     if (Number.isNaN(expenseAt.getTime())) return NextResponse.json({ message: "Expense date is invalid" }, { status: 400 });
-    const core = { name: body.name.trim(), description: body.description.trim(), amountMinor: Number(body.amountMinor), paymentMethod: body.paymentMethod === "transfer" ? "transfer" : "cash", expenseAt };
+    if (body.entryType !== undefined && !["expense", "opening-cash"].includes(String(body.entryType))) {
+      return NextResponse.json({ message: "Expense entry type is invalid" }, { status: 400 });
+    }
+    const entryType = body.entryType === "opening-cash" ? "opening-cash" : "expense";
+    const core = { name: body.name.trim(), description: body.description.trim(), amountMinor: Number(body.amountMinor), paymentMethod: body.paymentMethod === "transfer" ? "transfer" : "cash", entryType, expenseAt };
     const requestHash = createHash("sha256").update(JSON.stringify({ ...core, expenseAt: expenseAt.toISOString() })).digest("hex");
     const collection = (await clientPromise()).db(DB_NAME).collection<Document & { _id: string }>(COLLECTION);
     const prior = await collection.findOne({ _id: id });
@@ -46,6 +50,21 @@ export async function POST(request: Request) {
       if (prior.requestHash !== requestHash) return NextResponse.json({ message: "This operation ID was already used for different expense details" }, { status: 409 });
       const { _id, requestHash: _hash, ...record } = prior;
       return NextResponse.json(record);
+    }
+    if (entryType === "opening-cash") {
+      const dayStart = new Date(expenseAt);
+      dayStart.setHours(0, 0, 0, 0);
+      const dayEnd = new Date(dayStart);
+      dayEnd.setDate(dayEnd.getDate() + 1);
+      const existingOpeningCash = await collection.findOne({
+        workspaceId: WORKSPACE_ID,
+        entryType: "opening-cash",
+        expenseAt: { $gte: dayStart, $lt: dayEnd },
+        voided: { $ne: true },
+      });
+      if (existingOpeningCash) {
+        return NextResponse.json({ message: "Opening Cash has already been recorded for this date" }, { status: 409 });
+      }
     }
     const record = { _id: id, id, ...core, createdAt: new Date(), workspaceId: WORKSPACE_ID, createdByUserId: session.source === "staff" ? session.userId : "env-admin", createdByEmail: session.email, createdByRole: session.role, requestHash, revision: 1, syncStatus: "Synced" };
     await collection.insertOne(record);
