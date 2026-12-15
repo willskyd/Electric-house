@@ -1385,6 +1385,18 @@ const payload = {
             <div className="pos-discount-block"><b>Discount</b><div className="pos-discount-controls"><select value={discountType} disabled={cartLocked} aria-label="Discount type" onChange={(event) => setDiscountType(event.target.value as 'percentage' | 'fixed')}><option value="percentage">Percentage</option><option value="fixed">Fixed amount</option></select><input aria-label="Discount value" type="number" min="0" max={discountType === 'percentage' ? 100 : undefined} step={discountType === 'percentage' ? '0.01' : '0.01'} value={discountValue} disabled={cartLocked} onChange={(event) => setDiscountValue(event.target.value)} placeholder={discountType === 'percentage' ? '0%' : '0.00'} /></div>{!discountValid && <small className="pos-error">Discount must be within the subtotal.</small>}</div>
             <div className="pos-side-total pos-discount-result"><span>Discount amount</span><b>−{moneyMinor(discountMinor, currency)}</b></div>
             <div className="pos-side-grand"><span>Final payable</span><strong>{moneyMinor(totalMinor, currency)}</strong></div>
+            <div className="pos-customer-details">
+              <div className="pos-customer-heading">
+                <b>Customer details</b>
+                <small>Optional for sales · Required for Procure</small>
+              </div>
+              <label>Customer name
+                <input ref={customerNameInput} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={160} disabled={cartLocked || supplyLoading} placeholder="Enter customer name" />
+              </label>
+              <label>Phone number
+                <input ref={customerPhoneInput} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} disabled={cartLocked || supplyLoading} placeholder="Enter phone number" />
+              </label>
+            </div>
             <div ref={paymentMethodsRef} className={`pos-payment-methods${paymentSelectionError ? ' needs-selection' : ''}`} tabIndex={-1} aria-label="Payment methods"><b>Payment methods</b><label><input type="checkbox" checked={cashSelected} disabled={cartLocked} onChange={(event) => { setCashSelected(event.target.checked); setPaymentSelectionError(false) }} /> Cash</label><label><input type="checkbox" checked={transferSelected} disabled={cartLocked} onChange={(event) => { setTransferSelected(event.target.checked); setPaymentSelectionError(false) }} /> Transfer</label>{paymentSelectionError && <small role="alert">Select at least one payment method.</small>}</div>
             <label className="pos-cash-label" htmlFor="pos-cash-tendered">Cash received</label>
             <div className="pos-cash-input"><span>{currency}</span><input id="pos-cash-tendered" type="number" min="0" step="0.01" value={cashTendered} disabled={cartLocked || !cashSelected} onChange={(event) => setCashTendered(event.target.value)} placeholder={cashSelected && !transferSelected ? (totalMinor / 100).toFixed(2) : '0.00'} /></div>
@@ -1393,7 +1405,7 @@ const payload = {
             <div className="pos-side-total"><span>Total received</span><b>{moneyMinor(receivedMinor, currency)}</b></div>
             {receivedMinor >= totalMinor ? <div className="pos-change-row"><span>Change</span><b>{moneyMinor(Math.max(0, roundedTenderMinor - totalMinor), currency)}</b></div> : <div className="pos-change-row"><span>Outstanding</span><b>{moneyMinor(Math.max(0, totalMinor - receivedMinor), currency)}</b></div>}
             <p>Receipts print automatically to the connected Bluetooth ESC/POS printer after checkout. You can reprint any saved receipt below.</p>
-            <div className="pos-supply-customer"><label>Name *<input ref={customerNameInput} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={160} disabled={cartLocked || supplyLoading} placeholder="Customer or supplier" required /></label><label>Phone number *<input ref={customerPhoneInput} value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} disabled={cartLocked || supplyLoading} placeholder="Phone number" required /></label><label>Initial payment *<input type="number" min="0.01" step="0.01" value={supplyAmount} onChange={(event) => setSupplyAmount(event.target.value)} disabled={cartLocked || supplyLoading} placeholder="0.00" required /></label></div>
+            <div className="pos-supply-customer"><label>Initial payment *<input type="number" min="0.01" step="0.01" value={supplyAmount} onChange={(event) => setSupplyAmount(event.target.value)} disabled={cartLocked || supplyLoading} placeholder="0.00" required /></label></div>
             <button type="button" className="primary-button pos-checkout-button" onClick={submitCheckout} disabled={checkoutDisabled}>
               {checkoutLoading ? 'Processing…' : pending ? 'Retry payment & print' : 'Payment & print'}
             </button>
@@ -1538,7 +1550,7 @@ const payload = {
 
       {printRequest && <div className="receipt-print">
         <header><h1><span>Electric</span><span>House</span></h1><p className="receipt-document-title">SALES RECEIPT</p></header>
-        <div className="receipt-meta"><span>Receipt: {printRequest.sale.receiptNumber}</span><span>{formatSaleDate(printRequest.sale.createdAt)}</span>{printRequest.sale.customerName && <span>Customer: {printRequest.sale.customerName}{printRequest.sale.customerPhone ? ` · ${printRequest.sale.customerPhone}` : ''}</span>}{printRequest.sale.pendingOrderReference && <span>Order: {printRequest.sale.pendingOrderReference}</span>}{printRequest.sale.localPending && <strong>Pending synchronization</strong>}</div>
+        <div className="receipt-meta"><span>Receipt: {printRequest.sale.receiptNumber}</span><span>{formatSaleDate(printRequest.sale.createdAt)}</span>{(printRequest.sale.customerName || printRequest.sale.customerPhone) && <span>{printRequest.sale.customerName ? `Customer: ${printRequest.sale.customerName}` : ''}{printRequest.sale.customerName && printRequest.sale.customerPhone ? ' · ' : ''}{printRequest.sale.customerPhone ? `Phone: ${printRequest.sale.customerPhone}` : ''}</span>}{printRequest.sale.pendingOrderReference && <span>Order: {printRequest.sale.pendingOrderReference}</span>}{printRequest.sale.localPending && <strong>Pending synchronization</strong>}</div>
         <table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead><tbody>
           {printRequest.sale.items.map((item) => <tr key={item.productId}><td>{item.name}<small>{item.sku}{item.barcode ? ` · ${item.barcode}` : ''}</small></td><td>{item.quantity}</td><td>{moneyMinor(item.unitPriceMinor, printRequest.sale.currency)}</td><td>{moneyMinor(item.lineTotalMinor, printRequest.sale.currency)}</td></tr>)}
         </tbody></table>

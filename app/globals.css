@@ -543,9 +543,13 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 .pending-order-confirm p { margin: 0; }
 .pending-order-confirm label, .pending-order-confirm .modal-actions { grid-column: 1 / -1; }
 .pending-order-confirm textarea { width: 100%; margin-top: 0.35rem; border: 1px solid #d8ded8; border-radius: 0.5rem; padding: 0.55rem; resize: vertical; }
+.pos-customer-details { display: grid; gap: 0.5rem; margin: 0.9rem 18px; padding: 0.75rem; border: 1px solid var(--line, #dce3dc); border-radius: 0.7rem; }
+.pos-customer-heading { display: grid; gap: 0.15rem; }
+.pos-customer-heading b { color: var(--fg, #263328); font-size: 0.84rem; }
+.pos-customer-heading small { color: var(--muted, #6f796f); font-size: 0.72rem; }
+.pos-customer-details label, .pos-supply-customer label { display: grid; gap: 0.3rem; color: var(--muted, #627064); font-size: 0.78rem; }
+.pos-customer-details input, .pos-supply-customer input { box-sizing: border-box; width: 100%; border: 1px solid var(--line, #dce3dc); border-radius: 0.55rem; background: var(--panel, #fff); padding: 0.6rem 0.7rem; color: var(--fg, inherit); }
 .pos-supply-customer { display: grid; gap: 0.5rem; margin: 0.75rem 18px 8px; }
-.pos-supply-customer label { display: grid; gap: 0.3rem; color: #627064; font-size: 0.78rem; }
-.pos-supply-customer input { box-sizing: border-box; width: 100%; border: 1px solid #dce3dc; border-radius: 0.55rem; background: var(--panel, #fff); padding: 0.6rem 0.7rem; color: inherit; }
 .pos-supply-button { width: calc(100% - 36px); margin: 8px 18px 0; display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; }
 .paid-orders-panel { margin-top: 1rem; padding: 1.25rem; }
 .paid-orders-panel .panel-heading { margin-bottom: 0.8rem; }
